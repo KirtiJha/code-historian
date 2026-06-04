@@ -35,3 +35,14 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Verify native deps are packaged
+        # Guard against the bundled-extension footgun: if node_modules is
+        # ignored or a native dep is mis-classified as a devDependency, the
+        # vector store binary silently falls out of the .vsix. Fail loudly here.
+        run: |
+          npx vsce ls > /tmp/pkg-files.txt
+          echo "Files that would be packaged: $(wc -l < /tmp/pkg-files.txt)"
+          grep -q "lancedb.*\.node" /tmp/pkg-files.txt \
+            || { echo "::error::@lancedb native binary missing from package — check .vscodeignore / dependencies"; exit 1; }
+          echo "OK: native vector store binary is included in the package"

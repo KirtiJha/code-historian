@@ -1,23 +1,38 @@
+# Code Historian is bundled with esbuild: the extension ships dist/ plus the
+# production dependencies that are marked `external` in the build (native
+# modules like @lancedb/lancedb that can't be bundled). vsce automatically
+# includes only `dependencies` (not `devDependencies`) from node_modules, so the
+# bundled-only packages are already excluded by being devDependencies — we must
+# NOT blanket-ignore node_modules here, or the native deps would be missing at
+# runtime.
+
+# Source and build inputs (only the bundled output ships)
+src/**
+webview/src/**
+out/**
+test/**
+scripts/**
+esbuild.config.ts
+**/*.map
+
+# Dev tooling and config
+.vscode/**
 .vscode-test
 .vscode-test-web
-node_modules
-out
-src
-webview/src
-webview/node_modules
-*.ts
-*.tsx
-!*.d.ts
-tsconfig.json
-eslint.config.mjs
-.prettierrc
+.github/**
+.git/**
 .gitignore
+.prettierrc
+eslint.config.mjs
+tsconfig.json
 vitest.config.ts
-.git
-coverage
-.nyc_output
-esbuild.config.ts
-test
-.github
+coverage/**
+.nyc_output/**
 CONTRIBUTING.md
-**/*.map
+
+# Trim cruft from shipped production dependencies (never required at runtime).
+# These deliberately do NOT match *.js, *.json, *.node or *.wasm.
+node_modules/**/*.ts
+node_modules/**/*.map
+node_modules/**/*.md
+node_modules/**/{test,tests,docs,example,examples,.github}/**
