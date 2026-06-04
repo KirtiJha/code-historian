@@ -13,6 +13,7 @@ import type {
   ExtensionToWebviewMessage,
 } from '../types';
 import { Button, Input, Badge, Select, EmptyState, Spinner, Tooltip } from './components';
+import { computeLineDiff } from './diffUtils';
 import { useDebounce, useIntersectionObserver } from './hooks';
 import { vscode } from './vscode-api';
 
@@ -25,9 +26,20 @@ interface TimelineProps {
   loading: boolean;
   onFilter: (filters: TimelineRequest) => void;
   onLoadMore: () => void;
+  bookmarkedIds?: Set<string>;
+  onToggleBookmark?: (changeId: string) => void;
+  onSymbolClick?: (symbol: string) => void;
 }
 
-export const Timeline: React.FC<TimelineProps> = ({ data, loading, onFilter, onLoadMore }) => {
+export const Timeline: React.FC<TimelineProps> = ({
+  data,
+  loading,
+  onFilter,
+  onLoadMore,
+  bookmarkedIds,
+  onToggleBookmark,
+  onSymbolClick,
+}) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [groupBy, setGroupBy] = useState<'date' | 'file' | 'none'>('date');
   const [selectedTypes, setSelectedTypes] = useState<string[]>([]);
@@ -607,9 +619,11 @@ export const Timeline: React.FC<TimelineProps> = ({ data, loading, onFilter, onL
                         change={change}
                         isSelected={selectedChange?.id === change.id}
                         isChecked={selectedChanges.has(change.id)}
+                        isBookmarked={bookmarkedIds?.has(change.id) ?? false}
                         onClick={handleChangeClick}
                         onCheck={toggleChangeSelection}
                         onOpenFile={handleOpenFile}
+                        onToggleBookmark={onToggleBookmark}
                       />
                     ) : viewMode === 'cards' ? (
                       <CardTimelineItem
@@ -617,9 +631,11 @@ export const Timeline: React.FC<TimelineProps> = ({ data, loading, onFilter, onL
                         change={change}
                         isSelected={selectedChange?.id === change.id}
                         isChecked={selectedChanges.has(change.id)}
+                        isBookmarked={bookmarkedIds?.has(change.id) ?? false}
                         onClick={handleChangeClick}
                         onCheck={toggleChangeSelection}
                         onOpenFile={handleOpenFile}
+                        onToggleBookmark={onToggleBookmark}
                       />
                     ) : (
                       <TimelineItem
@@ -628,9 +644,12 @@ export const Timeline: React.FC<TimelineProps> = ({ data, loading, onFilter, onL
                         isSelected={selectedChange?.id === change.id}
                         isChecked={selectedChanges.has(change.id)}
                         isLast={index === changes.length - 1}
+                        isBookmarked={bookmarkedIds?.has(change.id) ?? false}
                         onClick={handleChangeClick}
                         onCheck={toggleChangeSelection}
                         onOpenFile={handleOpenFile}
+                        onToggleBookmark={onToggleBookmark}
+                        onSymbolClick={onSymbolClick}
                       />
                     )
                   )}
@@ -681,9 +700,12 @@ export const Timeline: React.FC<TimelineProps> = ({ data, loading, onFilter, onL
               change={selectedChange}
               details={changeDetails}
               loading={detailsLoading}
+              isBookmarked={bookmarkedIds?.has(selectedChange.id) ?? false}
               onClose={handleCloseDetails}
               onOpenFile={handleOpenFile}
               onRestore={handleRestore}
+              onToggleBookmark={onToggleBookmark}
+              onSymbolClick={onSymbolClick}
             />
           </div>
         </>
@@ -693,14 +715,44 @@ export const Timeline: React.FC<TimelineProps> = ({ data, loading, onFilter, onL
 };
 
 // Individual timeline item - Full view
+// Reusable bookmark (pin) toggle button.
+const BookmarkButton: React.FC<{
+  isBookmarked: boolean;
+  onToggle?: (changeId: string) => void;
+  changeId: string;
+  className?: string;
+}> = ({ isBookmarked, onToggle, changeId, className }) => {
+  if (!onToggle) {
+    return null;
+  }
+  return (
+    <button
+      onClick={e => {
+        e.stopPropagation();
+        onToggle(changeId);
+      }}
+      className={`${className ?? ''} ${isBookmarked ? 'is-bookmarked' : ''}`}
+      title={isBookmarked ? 'Remove bookmark' : 'Bookmark this change'}
+      aria-pressed={isBookmarked}
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" fill={isBookmarked ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.2">
+        <path d="M3.5 2.5h9a.5.5 0 0 1 .5.5v11l-5-3-5 3V3a.5.5 0 0 1 .5-.5z" />
+      </svg>
+    </button>
+  );
+};
+
 interface TimelineItemProps {
   change: TimelineChange;
   isSelected: boolean;
   isChecked: boolean;
   isLast: boolean;
+  isBookmarked?: boolean;
   onClick: (change: TimelineChange) => void;
   onCheck: (changeId: string, e: React.MouseEvent) => void;
   onOpenFile: (filePath: string, e?: React.MouseEvent) => void;
+  onToggleBookmark?: (changeId: string) => void;
+  onSymbolClick?: (symbol: string) => void;
 }
 
 const TimelineItem: React.FC<TimelineItemProps> = ({
@@ -708,9 +760,12 @@ const TimelineItem: React.FC<TimelineItemProps> = ({
   isSelected,
   isChecked,
   isLast,
+  isBookmarked = false,
   onClick,
   onCheck,
   onOpenFile,
+  onToggleBookmark,
+  onSymbolClick,
 }) => {
   return (
     <div
@@ -755,6 +810,12 @@ const TimelineItem: React.FC<TimelineItemProps> = ({
               <span className="timeline-item-filename">{change.fileName}</span>
             </div>
             <div className="timeline-item-actions">
+              <BookmarkButton
+                isBookmarked={isBookmarked}
+                onToggle={onToggleBookmark}
+                changeId={change.id}
+                className="timeline-action-btn"
+              />
               <Tooltip content="Open file">
                 <button
                   onClick={e => onOpenFile(change.filePath, e)}
@@ -806,7 +867,19 @@ const TimelineItem: React.FC<TimelineItemProps> = ({
           {change.symbols && change.symbols.length > 0 && (
             <div className="timeline-item-symbols">
               {change.symbols.slice(0, 3).map(symbol => (
-                <span key={symbol} className="symbol-tag">
+                <span
+                  key={symbol}
+                  className={`symbol-tag ${onSymbolClick ? 'symbol-tag--clickable' : ''}`}
+                  title={onSymbolClick ? `Show history for "${symbol}"` : undefined}
+                  onClick={
+                    onSymbolClick
+                      ? e => {
+                          e.stopPropagation();
+                          onSymbolClick(symbol);
+                        }
+                      : undefined
+                  }
+                >
                   <svg width="10" height="10" viewBox="0 0 16 16" fill="currentColor">
                     <path d="M6 12.5a.5.5 0 0 1 .5-.5h3a.5.5 0 0 1 0 1h-3a.5.5 0 0 1-.5-.5zm-2-3a.5.5 0 0 1 .5-.5h7a.5.5 0 0 1 0 1h-7a.5.5 0 0 1-.5-.5zm-2-3a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5z" />
                   </svg>
@@ -829,18 +902,22 @@ interface CompactItemProps {
   change: TimelineChange;
   isSelected: boolean;
   isChecked: boolean;
+  isBookmarked?: boolean;
   onClick: (change: TimelineChange) => void;
   onCheck: (changeId: string, e: React.MouseEvent) => void;
   onOpenFile: (filePath: string, e?: React.MouseEvent) => void;
+  onToggleBookmark?: (changeId: string) => void;
 }
 
 const CompactTimelineItem: React.FC<CompactItemProps> = ({
   change,
   isSelected,
   isChecked,
+  isBookmarked = false,
   onClick,
   onCheck,
   onOpenFile,
+  onToggleBookmark,
 }) => {
   return (
     <div
@@ -874,6 +951,13 @@ const CompactTimelineItem: React.FC<CompactItemProps> = ({
         )}
       </div>
 
+      <BookmarkButton
+        isBookmarked={isBookmarked}
+        onToggle={onToggleBookmark}
+        changeId={change.id}
+        className="compact-item-action"
+      />
+
       <button
         onClick={e => onOpenFile(change.filePath, e)}
         className="compact-item-action"
@@ -893,9 +977,11 @@ const CardTimelineItem: React.FC<CompactItemProps> = ({
   change,
   isSelected,
   isChecked,
+  isBookmarked = false,
   onClick,
   onCheck,
   onOpenFile,
+  onToggleBookmark,
 }) => {
   return (
     <div
@@ -919,6 +1005,13 @@ const CardTimelineItem: React.FC<CompactItemProps> = ({
           {getChangeIconSvg(change.changeType)}
           <span>{change.changeType}</span>
         </div>
+
+        <BookmarkButton
+          isBookmarked={isBookmarked}
+          onToggle={onToggleBookmark}
+          changeId={change.id}
+          className="card-item-action"
+        />
 
         <button
           onClick={e => onOpenFile(change.filePath, e)}
@@ -1022,18 +1115,24 @@ interface ChangeDetailPanelProps {
   change: TimelineChange;
   details: ChangeDetailsData | null;
   loading: boolean;
+  isBookmarked?: boolean;
   onClose: () => void;
   onOpenFile: (filePath: string) => void;
   onRestore: (changeId: string, filePath: string) => void;
+  onToggleBookmark?: (changeId: string) => void;
+  onSymbolClick?: (symbol: string) => void;
 }
 
 const ChangeDetailPanel: React.FC<ChangeDetailPanelProps> = ({
   change,
   details,
   loading,
+  isBookmarked = false,
   onClose,
   onOpenFile,
   onRestore,
+  onToggleBookmark,
+  onSymbolClick,
 }) => {
   const [activeTab, setActiveTab] = useState<'diff' | 'info'>('diff');
 
@@ -1078,6 +1177,16 @@ const ChangeDetailPanel: React.FC<ChangeDetailPanelProps> = ({
           <i className="codicon codicon-history" />
           Restore
         </Button>
+        {onToggleBookmark && (
+          <Button
+            variant={isBookmarked ? 'primary' : 'secondary'}
+            size="sm"
+            onClick={() => onToggleBookmark(change.id)}
+          >
+            <i className={`codicon ${isBookmarked ? 'codicon-bookmark' : 'codicon-bookmark'}`} />
+            {isBookmarked ? 'Bookmarked' : 'Bookmark'}
+          </Button>
+        )}
       </div>
 
       {/* Tabs */}
@@ -1108,7 +1217,7 @@ const ChangeDetailPanel: React.FC<ChangeDetailPanelProps> = ({
         ) : activeTab === 'diff' ? (
           <DiffView details={details} />
         ) : (
-          <InfoView change={change} details={details} />
+          <InfoView change={change} details={details} onSymbolClick={onSymbolClick} />
         )}
       </div>
     </div>
@@ -1212,18 +1321,9 @@ const DiffView: React.FC<{ details: ChangeDetailsData | null }> = ({ details }) 
     // Parse the unified diff
     diffLines = parseUnifiedDiff(rawDiff);
   } else if (oldContent || newContent) {
-    // Fallback: simple line comparison
-    const oldLines = (oldContent || '').split('\n');
-    const newLines = (newContent || '').split('\n');
-
-    newLines.forEach((line, i) => {
-      const inOld = oldLines.includes(line);
-      diffLines.push({
-        type: inOld ? 'context' : 'added',
-        content: line,
-        newLineNum: i + 1,
-      });
-    });
+    // Fallback: proper LCS line diff so deletions are shown too (not just
+    // additions/context like the previous naive comparison).
+    diffLines = computeLineDiff(oldContent || '', newContent || '');
   }
 
   // Filter out header lines for display, but keep them for structure
@@ -1274,10 +1374,11 @@ const DiffView: React.FC<{ details: ChangeDetailsData | null }> = ({ details }) 
 };
 
 // Info view component
-const InfoView: React.FC<{ change: TimelineChange; details: ChangeDetailsData | null }> = ({
-  change,
-  details,
-}) => {
+const InfoView: React.FC<{
+  change: TimelineChange;
+  details: ChangeDetailsData | null;
+  onSymbolClick?: (symbol: string) => void;
+}> = ({ change, details, onSymbolClick }) => {
   return (
     <div className="info-view">
       <div className="info-section">
@@ -1349,7 +1450,12 @@ const InfoView: React.FC<{ change: TimelineChange; details: ChangeDetailsData | 
           <h4 className="info-section-title">Modified Symbols</h4>
           <div className="info-symbols">
             {change.symbols.map(symbol => (
-              <span key={symbol} className="info-symbol">
+              <span
+                key={symbol}
+                className={`info-symbol ${onSymbolClick ? 'info-symbol--clickable' : ''}`}
+                title={onSymbolClick ? `Show history for "${symbol}"` : undefined}
+                onClick={onSymbolClick ? () => onSymbolClick(symbol) : undefined}
+              >
                 <i className="codicon codicon-symbol-method" />
                 {symbol}
               </span>

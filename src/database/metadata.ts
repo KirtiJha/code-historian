@@ -6,10 +6,18 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import * as https from 'https';
+import * as zlib from 'zlib';
 import type { ChangeRecord, Session, HistoryStats, SearchFilters } from '../types';
 import { TABLES, METADATA_DB_NAME } from '../constants';
 import { logger } from '../utils/logger';
 import { generateId } from '../utils';
+import { bm25Rank } from '../services/bm25';
+
+/** Diffs larger than this are gzip-compressed before being stored. */
+const DIFF_COMPRESSION_THRESHOLD_BYTES = 256;
+
+/** How long a cached stats snapshot stays fresh. */
+const STATS_CACHE_TTL_MS = 60 * 1000;
 
 // sql.js types
 type SqlValue = string | number | null | Uint8Array;
@@ -78,6 +86,7 @@ export class MetadataDatabase {
   private wasmPath: string;
   private saveTimer: NodeJS.Timeout | null = null;
   private isDirty: boolean = false;
+  private statsCache: Map<string, { computedAt: number; stats: HistoryStats }> = new Map();
 
   constructor(storagePath: string) {
     this.storagePath = storagePath;
@@ -114,7 +123,22 @@ export class MetadataDatabase {
       // Load existing database or create new one
       if (fs.existsSync(this.dbPath)) {
         const buffer = fs.readFileSync(this.dbPath);
-        this.db = new SQL.Database(buffer);
+        try {
+          this.db = new SQL.Database(buffer);
+          // Integrity probe: a corrupt file may construct but fail on query.
+          this.db.exec('SELECT 1');
+        } catch (corruptionError) {
+          logger.error(
+            'Existing metadata database is corrupt, starting a fresh one (a backup of the corrupt file is kept)',
+            corruptionError as Error
+          );
+          try {
+            fs.renameSync(this.dbPath, `${this.dbPath}.corrupt-${Date.now()}`);
+          } catch {
+            // If we cannot rename it, overwrite it below.
+          }
+          this.db = new SQL.Database();
+        }
       } else {
         this.db = new SQL.Database();
       }
@@ -163,6 +187,8 @@ export class MetadataDatabase {
    */
   private markDirty(): void {
     this.isDirty = true;
+    // Any mutation invalidates cached statistics.
+    this.statsCache.clear();
   }
 
   /**
@@ -241,6 +267,16 @@ export class MetadataDatabase {
       )
     `);
 
+    // Bookmarks table (user-pinned changes, e.g. "before the refactor")
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS bookmarks (
+        change_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        label TEXT,
+        created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000)
+      )
+    `);
+
     this.markDirty();
   }
 
@@ -262,6 +298,7 @@ export class MetadataDatabase {
       `CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON ${TABLES.SESSIONS}(workspace_id)`,
       `CREATE INDEX IF NOT EXISTS idx_sessions_active ON ${TABLES.SESSIONS}(is_active)`,
       `CREATE INDEX IF NOT EXISTS idx_sessions_time ON ${TABLES.SESSIONS}(start_time)`,
+      `CREATE INDEX IF NOT EXISTS idx_bookmarks_workspace ON bookmarks(workspace_id)`,
     ];
 
     for (const index of indexes) {
@@ -276,6 +313,16 @@ export class MetadataDatabase {
    */
   insertChange(change: ChangeRecord): void {
     if (!this.db) throw new Error('Database not initialized');
+
+    // Compress large diffs to save disk space. We then store an empty `diff`
+    // column and reconstruct it on read. Small diffs stay as plain text so
+    // simple inspection / LIKE filtering still works.
+    let diffText = change.diff;
+    let diffCompressed: Uint8Array | null = change.diffCompressed ?? null;
+    if (!diffCompressed && change.diff.length > DIFF_COMPRESSION_THRESHOLD_BYTES) {
+      diffCompressed = zlib.gzipSync(Buffer.from(change.diff, 'utf-8'));
+      diffText = '';
+    }
 
     this.db.run(
       `INSERT INTO ${TABLES.CHANGES} (
@@ -296,8 +343,8 @@ export class MetadataDatabase {
         change.language,
         change.fileExtension,
         change.eventType,
-        change.diff,
-        change.diffCompressed || null,
+        diffText,
+        diffCompressed,
         change.linesAdded,
         change.linesDeleted,
         change.totalLines,
@@ -326,9 +373,22 @@ export class MetadataDatabase {
    */
   insertChanges(changes: ChangeRecord[]): void {
     if (!this.db) throw new Error('Database not initialized');
+    if (changes.length === 0) {
+      return;
+    }
 
-    for (const change of changes) {
-      this.insertChange(change);
+    // Wrap the batch in a transaction so a failure leaves the database in a
+    // consistent state (all-or-nothing) instead of partially written.
+    this.db.run('BEGIN TRANSACTION');
+    try {
+      for (const change of changes) {
+        this.insertChange(change);
+      }
+      this.db.run('COMMIT');
+    } catch (error) {
+      this.db.run('ROLLBACK');
+      logger.error('Batch insert failed, rolled back', error as Error);
+      throw error;
     }
   }
 
@@ -416,7 +476,12 @@ export class MetadataDatabase {
   }
 
   /**
-   * Search changes by text (simple LIKE search since sql.js doesn't support FTS5)
+   * Keyword search with BM25 ranking.
+   *
+   * sql.js is not built with FTS5, so we retrieve a candidate set with cheap
+   * per-term LIKE filtering (recall) and then rank the candidates with BM25 in
+   * JavaScript (precision). `rank` in the result is the 1-based BM25 ordering,
+   * which the hybrid search engine feeds into Reciprocal Rank Fusion.
    */
   searchChanges(
     workspaceId: string,
@@ -425,24 +490,114 @@ export class MetadataDatabase {
   ): Array<{ change: ChangeRecord; rank: number }> {
     if (!this.db) throw new Error('Database not initialized');
 
-    const searchTerm = `%${query}%`;
+    // Build an OR of LIKE clauses across query terms to gather candidates.
+    const terms = query
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter(t => t.length > 1)
+      .slice(0, 12);
+
+    let rows: SqlRow[] = [];
+    let columns: string[] = [];
+
+    if (terms.length === 0) {
+      // Empty query: just return the most recent changes.
+      const recent = this.db.exec(
+        `SELECT * FROM ${TABLES.CHANGES} WHERE workspace_id = ? ORDER BY timestamp DESC LIMIT ?`,
+        [workspaceId, Math.max(limit * 4, 200)]
+      );
+      if (recent.length > 0) {
+        rows = recent[0].values;
+        columns = recent[0].columns;
+      }
+    } else {
+      const likeClauses = terms
+        .map(() => '(file_path LIKE ? OR symbols LIKE ? OR summary LIKE ? OR searchable_text LIKE ?)')
+        .join(' OR ');
+      const params: SqlValue[] = [workspaceId];
+      for (const term of terms) {
+        const like = `%${term}%`;
+        params.push(like, like, like, like);
+      }
+      // Pull a generous candidate pool so BM25 has something to rank.
+      params.push(Math.max(limit * 6, 300));
+
+      const candidates = this.db.exec(
+        `SELECT * FROM ${TABLES.CHANGES}
+         WHERE workspace_id = ? AND (${likeClauses})
+         ORDER BY timestamp DESC
+         LIMIT ?`,
+        params
+      );
+      if (candidates.length > 0) {
+        rows = candidates[0].values;
+        columns = candidates[0].columns;
+      }
+    }
+
+    if (rows.length === 0) {
+      return [];
+    }
+
+    const changes = rows.map(row => this.resultToChangeRecord(columns, row));
+
+    if (terms.length === 0) {
+      return changes.slice(0, limit).map((change, index) => ({ change, rank: index + 1 }));
+    }
+
+    // Rank candidates with BM25 over their searchable text.
+    const changeById = new Map(changes.map(c => [c.id, c]));
+    const ranked = bm25Rank(
+      query,
+      changes.map(c => ({
+        id: c.id,
+        text: `${c.filePath}\n${c.symbols.join(' ')}\n${c.summary ?? ''}\n${c.searchableText}`,
+      }))
+    );
+
+    const result: Array<{ change: ChangeRecord; rank: number }> = [];
+    for (const r of ranked.slice(0, limit)) {
+      const change = changeById.get(r.id);
+      if (change) {
+        result.push({ change, rank: result.length + 1 });
+      }
+    }
+
+    // If BM25 dropped everything (e.g. all candidates matched only on file
+    // path tokens shorter than the tokenizer keeps), fall back to recency.
+    if (result.length === 0) {
+      return changes.slice(0, limit).map((change, index) => ({ change, rank: index + 1 }));
+    }
+
+    return result;
+  }
+
+  /**
+   * Find the history of a specific symbol (function/class/variable name).
+   * Matches the stored `symbols` JSON array and the searchable text.
+   */
+  getSymbolHistory(workspaceId: string, symbol: string, limit: number = 100): ChangeRecord[] {
+    if (!this.db) throw new Error('Database not initialized');
+
+    // Match the symbol as a JSON array element (e.g. "getUser") or anywhere in
+    // the searchable text. The leading/trailing quote keeps it reasonably
+    // precise for the symbols column.
+    const quoted = `%"${symbol}"%`;
+    const loose = `%${symbol}%`;
     const results = this.db.exec(
       `SELECT * FROM ${TABLES.CHANGES}
-       WHERE workspace_id = ?
-         AND (file_path LIKE ? OR diff LIKE ? OR symbols LIKE ? OR summary LIKE ? OR searchable_text LIKE ?)
+       WHERE workspace_id = ? AND (symbols LIKE ? OR searchable_text LIKE ?)
        ORDER BY timestamp DESC
        LIMIT ?`,
-      [workspaceId, searchTerm, searchTerm, searchTerm, searchTerm, searchTerm, limit]
+      [workspaceId, quoted, loose, limit]
     );
 
     if (results.length === 0) {
       return [];
     }
 
-    return results[0].values.map((row: SqlRow, index: number) => ({
-      change: this.resultToChangeRecord(results[0].columns, row),
-      rank: index + 1,
-    }));
+    return results[0].values.map(row => this.resultToChangeRecord(results[0].columns, row));
   }
 
   /**
@@ -595,9 +750,27 @@ export class MetadataDatabase {
   }
 
   /**
-   * Get history statistics
+   * Get history statistics, served from a short-lived cache.
+   *
+   * The stats query does several full-table aggregations and is called on every
+   * webview refresh, so we memoize the result for a minute (and bust the cache
+   * on any write via markDirty()).
    */
   getStats(workspaceId: string): HistoryStats {
+    const cached = this.statsCache.get(workspaceId);
+    if (cached && Date.now() - cached.computedAt < STATS_CACHE_TTL_MS) {
+      return cached.stats;
+    }
+
+    const stats = this.computeStats(workspaceId);
+    this.statsCache.set(workspaceId, { computedAt: Date.now(), stats });
+    return stats;
+  }
+
+  /**
+   * Compute history statistics (uncached).
+   */
+  private computeStats(workspaceId: string): HistoryStats {
     if (!this.db) throw new Error('Database not initialized');
 
     // Total counts
@@ -727,6 +900,78 @@ export class MetadataDatabase {
   }
 
   /**
+   * Get the IDs of changes that are older than the retention window. Used to
+   * cascade deletes into the vector store before pruning the metadata rows.
+   */
+  getExpiredChangeIds(workspaceId: string, maxAgeDays: number): string[] {
+    if (!this.db) throw new Error('Database not initialized');
+
+    const cutoff = Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
+    const results = this.db.exec(
+      `SELECT id FROM ${TABLES.CHANGES} WHERE workspace_id = ? AND timestamp < ?`,
+      [workspaceId, cutoff]
+    );
+
+    if (results.length === 0) {
+      return [];
+    }
+    return results[0].values.map(row => row[0] as string);
+  }
+
+  /**
+   * Get the cutoff timestamp for a retention window (helper for vector pruning).
+   */
+  getRetentionCutoff(maxAgeDays: number): number {
+    return Date.now() - maxAgeDays * 24 * 60 * 60 * 1000;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Bookmarks (pinned changes)
+  // ---------------------------------------------------------------------------
+
+  /** Pin a change with an optional human label. */
+  addBookmark(workspaceId: string, changeId: string, label?: string): void {
+    if (!this.db) throw new Error('Database not initialized');
+    this.db.run(
+      `INSERT OR REPLACE INTO bookmarks (change_id, workspace_id, label, created_at)
+       VALUES (?, ?, ?, ?)`,
+      [changeId, workspaceId, label ?? null, Date.now()]
+    );
+    this.markDirty();
+  }
+
+  /** Remove a pinned change. */
+  removeBookmark(changeId: string): void {
+    if (!this.db) throw new Error('Database not initialized');
+    this.db.run(`DELETE FROM bookmarks WHERE change_id = ?`, [changeId]);
+    this.markDirty();
+  }
+
+  /** Whether a change is currently pinned. */
+  isBookmarked(changeId: string): boolean {
+    if (!this.db) throw new Error('Database not initialized');
+    const results = this.db.exec(`SELECT 1 FROM bookmarks WHERE change_id = ? LIMIT 1`, [changeId]);
+    return results.length > 0 && results[0].values.length > 0;
+  }
+
+  /** List pinned changes (most recent first). */
+  getBookmarks(workspaceId: string, limit: number = 100): ChangeRecord[] {
+    if (!this.db) throw new Error('Database not initialized');
+    const results = this.db.exec(
+      `SELECT c.* FROM ${TABLES.CHANGES} c
+       INNER JOIN bookmarks b ON b.change_id = c.id
+       WHERE c.workspace_id = ?
+       ORDER BY b.created_at DESC
+       LIMIT ?`,
+      [workspaceId, limit]
+    );
+    if (results.length === 0) {
+      return [];
+    }
+    return results[0].values.map(row => this.resultToChangeRecord(results[0].columns, row));
+  }
+
+  /**
    * Clear all history for workspace
    */
   clearHistory(workspaceId: string): void {
@@ -773,6 +1018,18 @@ export class MetadataDatabase {
       row[col] = values[i];
     });
 
+    // Reconstruct the diff: prefer the plain-text column, otherwise gunzip the
+    // compressed blob written for large diffs.
+    let diff = (row.diff as string) || '';
+    const compressed = row.diff_compressed as Uint8Array | null | undefined;
+    if (!diff && compressed) {
+      try {
+        diff = zlib.gunzipSync(Buffer.from(compressed)).toString('utf-8');
+      } catch (error) {
+        logger.warn(`Failed to decompress diff for change ${row.id}`);
+      }
+    }
+
     return {
       id: row.id as string,
       timestamp: row.timestamp as number,
@@ -783,8 +1040,8 @@ export class MetadataDatabase {
       language: row.language as string,
       fileExtension: row.file_extension as string,
       eventType: row.event_type as ChangeRecord['eventType'],
-      diff: row.diff as string,
-      diffCompressed: row.diff_compressed as Buffer | undefined,
+      diff,
+      diffCompressed: compressed ? Buffer.from(compressed) : undefined,
       linesAdded: row.lines_added as number,
       linesDeleted: row.lines_deleted as number,
       totalLines: row.total_lines as number,

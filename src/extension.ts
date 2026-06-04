@@ -4,7 +4,7 @@
  */
 
 import * as vscode from 'vscode';
-import { EXTENSION_ID, EVENTS } from './constants';
+import { EXTENSION_ID, EVENTS, EMBEDDING_MODELS } from './constants';
 import { MetadataDatabase } from './database/metadata';
 import { VectorStore } from './database/vectorStore';
 import { CaptureEngine } from './services/capture';
@@ -17,6 +17,8 @@ import { WebviewProvider } from './webview/provider';
 import { logger, LogLevel } from './utils/logger';
 import { generateWorkspaceId } from './utils';
 import { eventEmitter } from './utils/events';
+import { secrets } from './services/secrets';
+import { LOCAL_EMBEDDING_DIMENSIONS } from './services/localEmbedding';
 import type {
   WebviewToExtensionMessage,
   TimelineData,
@@ -50,6 +52,8 @@ const COMMANDS = {
   CLEAR_HISTORY: 'codeHistorian.clearHistory',
   EXPORT_HISTORY: 'codeHistorian.exportHistory',
   SHOW_FILE_HISTORY: 'codeHistorian.showFileHistory',
+  SHOW_SYMBOL_HISTORY: 'codeHistorian.showSymbolHistory',
+  TOGGLE_BOOKMARK: 'codeHistorian.toggleBookmark',
 } as const;
 
 // Settings keys - must match keys registered in package.json
@@ -87,8 +91,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     statusBarItem.show();
     context.subscriptions.push(statusBarItem);
 
+    // Load API keys from encrypted secret storage (migrating any plaintext keys
+    // out of settings.json) before initializing services that consume them.
+    await secrets.initialize(context);
+
     // Initialize services
     await initializeServices(context);
+
+    // Enforce the retention policy in the background (prune old changes/vectors).
+    void enforceRetention();
 
     // Register commands
     registerCommands(context);
@@ -203,10 +214,12 @@ async function initializeServices(context: vscode.ExtensionContext): Promise<voi
   // The hybrid search with RRF (Reciprocal Rank Fusion) provides good results without reranking
   searchEngine = new SearchEngine(vectorStore, metadataDb, embeddingService, workspaceId);
 
-  // Reranker disabled - would require a dedicated inference endpoint or local model
-  // To enable in future: use Cohere Rerank API or deploy a dedicated HuggingFace endpoint
-  // searchEngine.setRerankerEnabled(true, apiKey);
-  // searchEngine.updateRerankerConfig({ provider: 'cohere', model: 'rerank-english-v3.0' });
+  // Enable the built-in local reranker by default: it re-scores the top hybrid
+  // candidates with BM25 lexical relevance, needs no API key or network call,
+  // and improves ordering for free. Cloud rerankers (Cohere / a dedicated
+  // HuggingFace endpoint) can be wired in via updateRerankerConfig if desired.
+  searchEngine.updateRerankerConfig({ provider: 'local', model: 'local' });
+  searchEngine.setRerankerEnabled(true);
 
   // Initialize LLM orchestrator
   const llmConfig = getLLMConfig();
@@ -398,6 +411,72 @@ function registerCommands(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(COMMANDS.OPEN_SETTINGS, () => {
       vscode.commands.executeCommand('workbench.action.openSettings', EXTENSION_ID);
     })
+  );
+
+  // Show symbol history command — time-travel a single function/class/variable
+  context.subscriptions.push(
+    vscode.commands.registerCommand(COMMANDS.SHOW_SYMBOL_HISTORY, async () => {
+      // Default to the word under the cursor, if any.
+      const editor = vscode.window.activeTextEditor;
+      let defaultSymbol = '';
+      if (editor) {
+        const range = editor.document.getWordRangeAtPosition(editor.selection.active);
+        if (range) {
+          defaultSymbol = editor.document.getText(range);
+        }
+      }
+
+      const symbol = await vscode.window.showInputBox({
+        prompt: 'Show history for symbol (function, class, or variable name)',
+        placeHolder: 'e.g. parseConfig',
+        value: defaultSymbol,
+      });
+
+      if (!symbol) {
+        return;
+      }
+
+      const changes = metadataDb.getSymbolHistory(workspaceId, symbol, 100);
+      if (changes.length === 0) {
+        vscode.window.showInformationMessage(`No history found for symbol "${symbol}"`);
+        return;
+      }
+
+      await vscode.commands.executeCommand('workbench.view.extension.codeHistorian');
+      webviewProvider.postMessage({
+        type: 'searchResults',
+        data: {
+          results: changes.map((c: ChangeRecord) => ({
+            change: convertToTimelineChange(c),
+            score: 1.0,
+            highlights: [],
+          })),
+          total: changes.length,
+          query: `Symbol: ${symbol}`,
+          executionTime: 0,
+        },
+      });
+    })
+  );
+
+  // Toggle bookmark (pin/unpin) for a change
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      COMMANDS.TOGGLE_BOOKMARK,
+      async (changeId?: string, label?: string) => {
+        if (!changeId) {
+          vscode.window.showWarningMessage('No change selected to bookmark');
+          return;
+        }
+        if (metadataDb.isBookmarked(changeId)) {
+          metadataDb.removeBookmark(changeId);
+          await webviewProvider.sendToast('info', 'Bookmark removed');
+        } else {
+          metadataDb.addBookmark(workspaceId, changeId, label);
+          await webviewProvider.sendToast('success', 'Change bookmarked');
+        }
+      }
+    )
   );
 }
 
@@ -616,6 +695,62 @@ async function handleWebviewMessage(message: WebviewToExtensionMessage): Promise
         await sendStatus();
         break;
 
+      case 'getBookmarkIds': {
+        await sendBookmarkIds();
+        break;
+      }
+
+      case 'toggleBookmark': {
+        const { changeId } = message.data;
+        if (metadataDb.isBookmarked(changeId)) {
+          metadataDb.removeBookmark(changeId);
+        } else {
+          metadataDb.addBookmark(workspaceId, changeId);
+        }
+        await sendBookmarkIds();
+        break;
+      }
+
+      case 'getBookmarks': {
+        const bookmarks = metadataDb.getBookmarks(workspaceId, 200);
+        await webviewProvider.postMessage({
+          type: 'searchResults',
+          data: {
+            results: bookmarks.map(c => ({
+              change: convertToTimelineChange(c),
+              score: 1.0,
+              highlights: [],
+            })),
+            total: bookmarks.length,
+            query: '★ Bookmarks',
+            executionTime: 0,
+          },
+        });
+        break;
+      }
+
+      case 'symbolHistory': {
+        const symbol = message.data.symbol?.trim();
+        if (!symbol) {
+          break;
+        }
+        const changes = metadataDb.getSymbolHistory(workspaceId, symbol, 100);
+        await webviewProvider.postMessage({
+          type: 'searchResults',
+          data: {
+            results: changes.map(c => ({
+              change: convertToTimelineChange(c),
+              score: 1.0,
+              highlights: [],
+            })),
+            total: changes.length,
+            query: `Symbol: ${symbol}`,
+            executionTime: 0,
+          },
+        });
+        break;
+      }
+
       case 'chat': {
         // Handle AI chat from the webview with LLM-powered responses
         const chatMessage = message.data.message;
@@ -753,7 +888,7 @@ async function handleWebviewMessage(message: WebviewToExtensionMessage): Promise
               });
             } else if (embeddingProvider === 'huggingface') {
               // Test HuggingFace API
-              const apiKey = config.get<string>('embedding.huggingfaceApiKey', '');
+              const apiKey = secrets.get('embedding.huggingfaceApiKey') ?? config.get<string>('embedding.huggingfaceApiKey', '');
               if (!apiKey) {
                 throw new Error('HuggingFace API key not configured');
               }
@@ -783,7 +918,7 @@ async function handleWebviewMessage(message: WebviewToExtensionMessage): Promise
               });
             } else if (embeddingProvider === 'openai') {
               // Test OpenAI API
-              const apiKey = config.get<string>('embedding.openaiApiKey', '');
+              const apiKey = secrets.get('embedding.openaiApiKey') ?? config.get<string>('embedding.openaiApiKey', '');
               if (!apiKey) {
                 throw new Error('OpenAI API key not configured');
               }
@@ -822,7 +957,7 @@ async function handleWebviewMessage(message: WebviewToExtensionMessage): Promise
                 },
               });
             } else if (llmProvider === 'openai') {
-              const apiKey = config.get<string>('llm.openaiApiKey', '');
+              const apiKey = secrets.get('llm.openaiApiKey') ?? config.get<string>('llm.openaiApiKey', '');
               if (!apiKey) {
                 throw new Error('OpenAI API key not configured');
               }
@@ -837,7 +972,7 @@ async function handleWebviewMessage(message: WebviewToExtensionMessage): Promise
                 data: { success: true, provider: 'llm', message: 'Connected to OpenAI API' },
               });
             } else if (llmProvider === 'anthropic') {
-              const apiKey = config.get<string>('llm.anthropicApiKey', '');
+              const apiKey = secrets.get('llm.anthropicApiKey') ?? config.get<string>('llm.anthropicApiKey', '');
               if (!apiKey) {
                 throw new Error('Anthropic API key not configured');
               }
@@ -850,7 +985,7 @@ async function handleWebviewMessage(message: WebviewToExtensionMessage): Promise
                 data: { success: true, provider: 'llm', message: 'Anthropic API key configured' },
               });
             } else if (llmProvider === 'google') {
-              const apiKey = config.get<string>('llm.googleApiKey', '');
+              const apiKey = secrets.get('llm.googleApiKey') ?? config.get<string>('llm.googleApiKey', '');
               if (!apiKey) {
                 throw new Error('Google API key not configured');
               }
@@ -885,6 +1020,40 @@ async function startCapture(): Promise<void> {
 
   await captureEngine.start();
   updateStatusBar(true);
+}
+
+/**
+ * Enforce the retention policy: prune changes (and their vectors) older than
+ * the configured maxHistoryDays, then vacuum to reclaim disk space.
+ */
+async function enforceRetention(): Promise<void> {
+  try {
+    const config = vscode.workspace.getConfiguration(EXTENSION_ID);
+    const maxHistoryDays = config.get('capture.maxHistoryDays', 90);
+    if (!maxHistoryDays || maxHistoryDays <= 0) {
+      return;
+    }
+
+    // Cascade delete into the vector store first so we don't orphan vectors.
+    const expiredIds = metadataDb.getExpiredChangeIds(workspaceId, maxHistoryDays);
+    if (expiredIds.length === 0) {
+      return;
+    }
+
+    try {
+      await vectorStore.deleteVectorsByChangeIds(expiredIds);
+    } catch (error) {
+      logger.warn('Failed to prune expired vectors', error as Error);
+    }
+
+    const deleted = metadataDb.deleteOldChanges(workspaceId, maxHistoryDays);
+    if (deleted > 0) {
+      metadataDb.vacuum();
+      logger.info(`Retention: pruned ${deleted} change(s) older than ${maxHistoryDays} days`);
+    }
+  } catch (error) {
+    logger.warn('Retention enforcement skipped', error as Error);
+  }
 }
 
 /**
@@ -934,6 +1103,14 @@ async function sendStatus(): Promise<void> {
 }
 
 /**
+ * Send the set of bookmarked change IDs to the webview.
+ */
+async function sendBookmarkIds(): Promise<void> {
+  const ids = metadataDb.getBookmarks(workspaceId, 1000).map(c => c.id);
+  await webviewProvider.postMessage({ type: 'bookmarkIds', data: { ids } });
+}
+
+/**
  * Get current settings
  */
 function getCurrentSettings(): SettingsData {
@@ -948,15 +1125,17 @@ function getCurrentSettings(): SettingsData {
       maxFileSizeKb: config.get(SETTINGS.MAX_FILE_SIZE, 500),
     },
     embedding: {
-      provider: config.get(SETTINGS.EMBEDDING_PROVIDER, 'ollama') as
+      provider: config.get(SETTINGS.EMBEDDING_PROVIDER, 'local') as
+        | 'local'
         | 'ollama'
         | 'huggingface'
         | 'openai',
       model: config.get(SETTINGS.EMBEDDING_MODEL, 'nomic-embed-text'),
       batchSize: 32,
       ollamaUrl: config.get('embedding.ollamaEndpoint', 'http://localhost:11434'),
-      openaiApiKey: config.get('embedding.openaiApiKey'),
-      huggingfaceApiKey: config.get('embedding.huggingfaceApiKey'),
+      openaiApiKey: secrets.get('embedding.openaiApiKey') ?? config.get('embedding.openaiApiKey'),
+      huggingfaceApiKey:
+        secrets.get('embedding.huggingfaceApiKey') ?? config.get('embedding.huggingfaceApiKey'),
     },
     llm: {
       provider: config.get(SETTINGS.LLM_PROVIDER, 'ollama') as
@@ -969,9 +1148,9 @@ function getCurrentSettings(): SettingsData {
       maxTokens: config.get('llm.maxTokens', 4096),
       streaming: config.get('llm.streaming', true),
       ollamaUrl: config.get('llm.ollamaEndpoint', 'http://localhost:11434'),
-      openaiApiKey: config.get('llm.openaiApiKey'),
-      anthropicApiKey: config.get('llm.anthropicApiKey'),
-      googleApiKey: config.get('llm.googleApiKey'),
+      openaiApiKey: secrets.get('llm.openaiApiKey') ?? config.get('llm.openaiApiKey'),
+      anthropicApiKey: secrets.get('llm.anthropicApiKey') ?? config.get('llm.anthropicApiKey'),
+      googleApiKey: secrets.get('llm.googleApiKey') ?? config.get('llm.googleApiKey'),
     },
     storage: {
       maxChanges: config.get('storage.maxChanges', 10000),
@@ -1053,17 +1232,12 @@ async function updateSettings(settings: Partial<SettingsData>): Promise<void> {
       );
     }
     if (settings.embedding.openaiApiKey !== undefined) {
-      await config.update(
-        'embedding.openaiApiKey',
-        settings.embedding.openaiApiKey,
-        vscode.ConfigurationTarget.Global
-      );
+      await secrets.set('embedding.openaiApiKey', settings.embedding.openaiApiKey);
     }
     if ((settings.embedding as Record<string, unknown>).huggingfaceApiKey !== undefined) {
-      await config.update(
+      await secrets.set(
         'embedding.huggingfaceApiKey',
-        (settings.embedding as Record<string, unknown>).huggingfaceApiKey,
-        vscode.ConfigurationTarget.Global
+        (settings.embedding as Record<string, unknown>).huggingfaceApiKey as string | undefined
       );
     }
 
@@ -1111,24 +1285,15 @@ async function updateSettings(settings: Partial<SettingsData>): Promise<void> {
       );
     }
     if (settings.llm.openaiApiKey !== undefined) {
-      await config.update(
-        'llm.openaiApiKey',
-        settings.llm.openaiApiKey,
-        vscode.ConfigurationTarget.Global
-      );
+      await secrets.set('llm.openaiApiKey', settings.llm.openaiApiKey);
     }
     if (settings.llm.anthropicApiKey !== undefined) {
-      await config.update(
-        'llm.anthropicApiKey',
-        settings.llm.anthropicApiKey,
-        vscode.ConfigurationTarget.Global
-      );
+      await secrets.set('llm.anthropicApiKey', settings.llm.anthropicApiKey);
     }
     if ((settings.llm as Record<string, unknown>).googleApiKey !== undefined) {
-      await config.update(
+      await secrets.set(
         'llm.googleApiKey',
-        (settings.llm as Record<string, unknown>).googleApiKey,
-        vscode.ConfigurationTarget.Global
+        (settings.llm as Record<string, unknown>).googleApiKey as string | undefined
       );
     }
 
@@ -1180,27 +1345,33 @@ async function updateSettings(settings: Partial<SettingsData>): Promise<void> {
  */
 function getEmbeddingConfig(): EmbeddingConfig {
   const config = vscode.workspace.getConfiguration(EXTENSION_ID);
-  const provider = config.get(SETTINGS.EMBEDDING_PROVIDER, 'ollama') as
+  const provider = config.get(SETTINGS.EMBEDDING_PROVIDER, 'local') as
+    | 'local'
     | 'ollama'
     | 'openai'
     | 'huggingface';
 
-  // Get the appropriate API key based on provider (only needed for cloud providers)
+  // Get the appropriate API key based on provider (only needed for cloud providers).
+  // Keys live in encrypted SecretStorage, falling back to settings for safety.
   let apiKey: string | undefined;
   if (provider === 'huggingface') {
-    apiKey = config.get('embedding.huggingfaceApiKey');
+    apiKey = secrets.get('embedding.huggingfaceApiKey') ?? config.get('embedding.huggingfaceApiKey');
   } else if (provider === 'openai') {
-    apiKey = config.get('embedding.openaiApiKey');
+    apiKey = secrets.get('embedding.openaiApiKey') ?? config.get('embedding.openaiApiKey');
   }
-  // Ollama doesn't need an API key
+  // Ollama and the built-in local provider don't need an API key.
 
   const model = config.get(SETTINGS.EMBEDDING_MODEL, 'nomic-embed-text') as string;
 
-  // Get dimensions from EMBEDDING_MODELS constant based on provider/model
-  // Import from constants if needed, or use lookup
-  const { EMBEDDING_MODELS } = require('./constants');
-  const modelConfig = EMBEDDING_MODELS[provider]?.[model];
-  const dimensions = modelConfig?.dimensions || config.get('embedding.dimensions', 768);
+  // Get dimensions from the EMBEDDING_MODELS constant based on provider/model.
+  const providerModels = (EMBEDDING_MODELS as Record<string, Record<string, { dimensions: number }>>)[
+    provider
+  ];
+  const modelConfig = providerModels?.[model];
+  const dimensions =
+    provider === 'local'
+      ? LOCAL_EMBEDDING_DIMENSIONS
+      : modelConfig?.dimensions || config.get('embedding.dimensions', 768);
 
   return {
     provider,
@@ -1224,14 +1395,15 @@ function getLLMConfig(): LLMConfig {
     | 'ollama'
     | 'google';
 
-  // Get the appropriate API key based on provider
+  // Get the appropriate API key based on provider (from encrypted secret
+  // storage, falling back to settings).
   let apiKey: string | undefined;
   if (provider === 'openai') {
-    apiKey = config.get('llm.openaiApiKey');
+    apiKey = secrets.get('llm.openaiApiKey') ?? config.get('llm.openaiApiKey');
   } else if (provider === 'anthropic') {
-    apiKey = config.get('llm.anthropicApiKey');
+    apiKey = secrets.get('llm.anthropicApiKey') ?? config.get('llm.anthropicApiKey');
   } else if (provider === 'google') {
-    apiKey = config.get('llm.googleApiKey');
+    apiKey = secrets.get('llm.googleApiKey') ?? config.get('llm.googleApiKey');
   }
   // Ollama doesn't need an API key
 

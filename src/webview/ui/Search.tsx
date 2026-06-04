@@ -8,18 +8,33 @@ import type { SearchResultsData, SearchResult, SearchRequest } from '../types';
 import { Button, Input, Badge, Card, Select, Spinner, EmptyState } from './components';
 import { useDebounce } from './hooks';
 import { vscode } from './vscode-api';
+import { parseHighlightSegments } from '../../services/sanitize';
 
 interface SearchProps {
   results: SearchResultsData | null;
   loading: boolean;
   onSearch: (query: string, filters?: SearchRequest['filters']) => void;
   onClear: () => void;
+  bookmarkedIds?: Set<string>;
+  onToggleBookmark?: (changeId: string) => void;
+  onViewBookmarks?: () => void;
+  onSymbolSearch?: (symbol: string) => void;
 }
 
-export const Search: React.FC<SearchProps> = ({ results, loading, onSearch, onClear }) => {
+export const Search: React.FC<SearchProps> = ({
+  results,
+  loading,
+  onSearch,
+  onClear,
+  bookmarkedIds,
+  onToggleBookmark,
+  onViewBookmarks,
+  onSymbolSearch,
+}) => {
   const [query, setQuery] = useState('');
   const [showFilters, setShowFilters] = useState(false);
   const [filters, setFilters] = useState<SearchRequest['filters']>({});
+  const [symbolQuery, setSymbolQuery] = useState('');
 
   const debouncedQuery = useDebounce(query, 300);
 
@@ -73,6 +88,32 @@ export const Search: React.FC<SearchProps> = ({ results, loading, onSearch, onCl
           </Button>
         </div>
 
+        {/* Quick actions: symbol history + bookmarks */}
+        {(onSymbolSearch || onViewBookmarks) && (
+          <div className="flex items-center gap-2">
+            {onSymbolSearch && (
+              <Input
+                value={symbolQuery}
+                onChange={e => setSymbolQuery(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && symbolQuery.trim()) {
+                    onSymbolSearch(symbolQuery.trim());
+                  }
+                }}
+                placeholder="Symbol history (e.g. parseConfig)…"
+                leftIcon={<i className="codicon codicon-symbol-method" />}
+                className="flex-1"
+              />
+            )}
+            {onViewBookmarks && (
+              <Button variant="ghost" size="sm" onClick={onViewBookmarks} title="View bookmarks">
+                <i className="codicon codicon-bookmark" />
+                Bookmarks
+              </Button>
+            )}
+          </div>
+        )}
+
         {/* Filters */}
         {showFilters && <SearchFilters filters={filters} onChange={setFilters} />}
       </div>
@@ -120,6 +161,8 @@ export const Search: React.FC<SearchProps> = ({ results, loading, onSearch, onCl
                   key={result.change.id}
                   result={result}
                   onClick={() => handleResultClick(result)}
+                  isBookmarked={bookmarkedIds?.has(result.change.id) ?? false}
+                  onToggleBookmark={onToggleBookmark}
                 />
               ))}
             </div>
@@ -244,9 +287,16 @@ const SearchFilters: React.FC<SearchFiltersProps> = ({ filters = {}, onChange })
 interface SearchResultItemProps {
   result: SearchResult;
   onClick: () => void;
+  isBookmarked?: boolean;
+  onToggleBookmark?: (changeId: string) => void;
 }
 
-const SearchResultItem: React.FC<SearchResultItemProps> = ({ result, onClick }) => {
+const SearchResultItem: React.FC<SearchResultItemProps> = ({
+  result,
+  onClick,
+  isBookmarked = false,
+  onToggleBookmark,
+}) => {
   const { change, score, highlights, snippet } = result;
 
   const typeColors: Record<string, string> = {
@@ -272,9 +322,22 @@ const SearchResultItem: React.FC<SearchResultItemProps> = ({ result, onClick }) 
             {change.fileName}
           </span>
         </div>
-        <Badge variant="default" className="flex-shrink-0">
-          {Math.round(score * 100)}%
-        </Badge>
+        <div className="flex items-center gap-1 flex-shrink-0">
+          {onToggleBookmark && (
+            <button
+              onClick={e => {
+                e.stopPropagation();
+                onToggleBookmark(change.id);
+              }}
+              className={`hover:opacity-80 ${isBookmarked ? 'text-[var(--vscode-textLink-foreground)]' : 'text-[var(--vscode-descriptionForeground)]'}`}
+              title={isBookmarked ? 'Remove bookmark' : 'Bookmark this change'}
+              aria-pressed={isBookmarked}
+            >
+              <i className={`codicon ${isBookmarked ? 'codicon-bookmark' : 'codicon-bookmark'}`} />
+            </button>
+          )}
+          <Badge variant="default">{Math.round(score * 100)}%</Badge>
+        </div>
       </div>
 
       {/* Path */}
@@ -315,27 +378,27 @@ const SearchResultItem: React.FC<SearchResultItemProps> = ({ result, onClick }) 
   );
 };
 
-// Highlighted text component
+// Highlighted text component.
+// Parses <mark>…</mark> markers into structured segments and renders them as
+// React text nodes — the raw string is never injected as HTML, so there is no
+// XSS surface even if a snippet contains markup.
 const HighlightedText: React.FC<{ text: string }> = ({ text }) => {
-  // Simple highlight for matching parts (assuming they're wrapped in <mark>)
-  const parts = text.split(/(<mark>.*?<\/mark>)/g);
+  const segments = parseHighlightSegments(text);
 
   return (
     <>
-      {parts.map((part, i) => {
-        if (part.startsWith('<mark>') && part.endsWith('</mark>')) {
-          const content = part.slice(6, -7);
-          return (
-            <span
-              key={i}
-              className="bg-[var(--vscode-editor-findMatchHighlightBackground)] px-0.5 rounded"
-            >
-              {content}
-            </span>
-          );
-        }
-        return <span key={i}>{part}</span>;
-      })}
+      {segments.map((segment, i) =>
+        segment.highlighted ? (
+          <span
+            key={i}
+            className="bg-[var(--vscode-editor-findMatchHighlightBackground)] px-0.5 rounded"
+          >
+            {segment.text}
+          </span>
+        ) : (
+          <span key={i}>{segment.text}</span>
+        )
+      )}
     </>
   );
 };

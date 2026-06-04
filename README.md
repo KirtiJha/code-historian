@@ -34,7 +34,9 @@
 - **Hybrid search** combining vector similarity and keyword matching (BM25)
 - Context-aware results with relevant code snippets
 - Temporal filtering: *"Changes from last week"*
-- Powered by state-of-the-art embedding models
+- **Works with zero configuration** (built-in local embeddings) — or plug in
+  Ollama, HuggingFace, or OpenAI for higher quality
+- **Symbol time-travel**: trace the history of a single function/class/variable
 
 ### 💬 **Chat Integration**
 - Use `@historian` in VS Code Chat to explore your code history
@@ -90,18 +92,25 @@ Open VS Code Settings (`Cmd/Ctrl + ,`) and search for "Code Historian".
 
 Code Historian supports multiple embedding providers for semantic search:
 
-| Provider | Model | Local | Cost | Dimensions |
-|----------|-------|:-----:|------|:----------:|
-| **HuggingFace** (default) | BAAI/bge-large-en-v1.5 | ❌ | Free | 1024 |
-| **Ollama** | nomic-embed-text | ✅ | Free | 768 |
-| **OpenAI** | text-embedding-3-small | ❌ | Paid | 1536 |
+| Provider | Model | Local | Cost | Dimensions | Setup |
+|----------|-------|:-----:|------|:----------:|-------|
+| **Built-in** (default) | hashing embedding | ✅ | Free | 384 | None — works offline |
+| **Ollama** | nomic-embed-text | ✅ | Free | 768 | Install Ollama |
+| **HuggingFace** | BAAI/bge-large-en-v1.5 | ❌ | Free tier | 1024 | API token |
+| **OpenAI** | text-embedding-3-small | ❌ | Paid | 1536 | API key |
+
+The **built-in** provider needs no configuration and works out of the box (lower
+quality than a neural model). Switch to Ollama / HuggingFace / OpenAI for stronger
+semantic search:
 
 ```json
 {
-  "codeHistorian.embedding.provider": "huggingface",
-  "codeHistorian.embedding.model": "BAAI/bge-large-en-v1.5"
+  "codeHistorian.embedding.provider": "ollama",
+  "codeHistorian.embedding.model": "nomic-embed-text"
 }
 ```
+
+> 🔒 API keys are stored in VS Code's encrypted Secret Storage, not in settings.json.
 
 ### LLM Provider
 
@@ -117,10 +126,13 @@ For the chat interface, configure your preferred LLM:
 ```json
 {
   "codeHistorian.llm.provider": "openai",
-  "codeHistorian.llm.model": "gpt-4o",
-  "codeHistorian.llm.apiKey": "your-api-key"
+  "codeHistorian.llm.model": "gpt-4o"
 }
 ```
+
+API keys are configured per provider (e.g. `codeHistorian.llm.openaiApiKey`,
+`codeHistorian.llm.anthropicApiKey`, `codeHistorian.llm.googleApiKey`) and are
+moved into encrypted Secret Storage automatically.
 
 ### Capture Settings
 
@@ -172,7 +184,7 @@ Open VS Code Chat (`Cmd/Ctrl + Shift + I`) and use `@historian`:
 | Shortcut | Command |
 |----------|---------|
 | `Ctrl+Shift+H` / `Cmd+Shift+H` | Open Timeline |
-| `Ctrl+Shift+F` / `Cmd+Shift+F` | Search History |
+| `Ctrl+Alt+F` / `Cmd+Alt+F` | Search History |
 
 ---
 
@@ -194,20 +206,24 @@ Code Historian uses a modern architecture optimized for VS Code extensions:
 │                      Database Layer                          │
 │     SQLite (sql.js)          │        LanceDB               │
 │     • Metadata               │        • Vector embeddings   │
-│     • FTS5 keyword search    │        • Similarity search   │
+│     • BM25 keyword search    │        • Similarity search   │
 ├──────────────────────────────┴──────────────────────────────┤
 │                     React Webview UI                         │
 │  Timeline • Search • Settings • Diff Viewer • Chat          │
 └─────────────────────────────────────────────────────────────┘
 ```
 
+> Note: the SQLite layer uses sql.js (WebAssembly), which is not built with the
+> FTS5 extension. Keyword search therefore uses candidate retrieval plus a
+> JavaScript **BM25** ranker rather than SQLite FTS5.
+
 ### Key Technologies
 
 | Component | Technology | Purpose |
 |-----------|------------|---------|
-| **Metadata DB** | SQLite (sql.js) | Fast, in-browser metadata storage with FTS5 |
+| **Metadata DB** | SQLite (sql.js) | In-process metadata storage + BM25 keyword ranking |
 | **Vector DB** | LanceDB | Embedded vector database with ANN search |
-| **Embeddings** | HuggingFace/Ollama | Semantic code understanding |
+| **Embeddings** | Built-in/Ollama/HuggingFace/OpenAI | Semantic code understanding |
 | **UI Framework** | React 18 | Modern, reactive webview interface |
 | **Build Tool** | esbuild | Fast TypeScript bundling |
 | **Chat API** | VS Code Chat | Native chat participant integration |
@@ -217,29 +233,34 @@ Code Historian uses a modern architecture optimized for VS Code extensions:
 ```
 User Query → Embedding → Vector Search (top-k)
                      ↘
-                       RRF Fusion → Ranked Results
+                       RRF Fusion → (optional rerank) → Ranked Results
                      ↗
-            → BM25 Keyword Search (FTS5)
+            → BM25 Keyword Search
 ```
 
 The hybrid search combines:
-- **Vector similarity** (60% weight): Semantic understanding of code
-- **Keyword matching** (40% weight): Exact term matches via FTS5
+- **Vector similarity** (default 60% weight): Semantic understanding of code
+- **Keyword matching** (default 40% weight): BM25 ranking over candidate matches
 - **Reciprocal Rank Fusion**: Combines both result sets with overlap boosting
+- **Reranking**: a free local BM25 reranker refines the top results (a cloud
+  cross-encoder via Cohere/HuggingFace can be configured instead)
 
 ---
 
 ## 📈 Performance
 
-| Operation | Latency | Notes |
-|-----------|---------|-------|
-| Change capture | < 50ms | Debounced, non-blocking |
-| Embedding generation | < 200ms | Batched for efficiency |
-| Vector search | < 100ms | For 10K+ changes |
-| Hybrid search | < 200ms | Vector + keyword fusion |
-| UI render | < 16ms | 60fps smooth scrolling |
+Approximate design targets (vary by machine, provider, and history size):
 
-**Storage**: ~1MB per 1,000 changes (including embeddings)
+| Operation | Target | Notes |
+|-----------|--------|-------|
+| Change capture | non-blocking | Debounced, batched, off the UI thread |
+| Embedding generation | provider-dependent | Built-in is instant; cloud adds network latency |
+| Vector search | low latency | LanceDB ANN over the local store |
+| Hybrid search | interactive | Vector + BM25 keyword fusion |
+| UI render | smooth | Virtualized timeline |
+
+Large diffs are gzip-compressed at rest, and history older than
+`maxHistoryDays` is pruned automatically.
 
 ---
 

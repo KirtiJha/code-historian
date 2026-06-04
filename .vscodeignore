@@ -17,4 +17,7 @@ vitest.config.ts
 coverage
 .nyc_output
 esbuild.config.ts
+test
+.github
+CONTRIBUTING.md
 **/*.map

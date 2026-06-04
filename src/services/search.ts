@@ -80,7 +80,7 @@ export class SearchEngine {
    * Update reranker configuration
    */
   updateRerankerConfig(config: {
-    provider?: 'huggingface' | 'cohere';
+    provider?: 'huggingface' | 'cohere' | 'local';
     model?: string;
     apiKey?: string;
   }): void {
@@ -570,10 +570,9 @@ export class SearchEngine {
    * Get timeline of changes for a symbol
    */
   async getSymbolTimeline(symbol: string, limit: number = 100): Promise<ChangeRecord[]> {
-    // Search for changes mentioning the symbol
-    const results = this.metadataDb.searchChanges(this.workspaceId, `symbols:${symbol}`, limit);
-
-    return results.map(r => r.change);
+    // Use the dedicated symbol lookup which matches the stored symbols array
+    // (the previous "symbols:foo" string was just fed to LIKE and never matched).
+    return this.metadataDb.getSymbolHistory(this.workspaceId, symbol, limit);
   }
 
   /**

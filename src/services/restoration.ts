@@ -177,16 +177,43 @@ export class RestorationEngine {
         }
         break;
 
-      case 'rename':
-        // For rename, we need the original path
-        // This is more complex and might need additional context
-        logger.warn('Rename restoration not fully implemented');
-        break;
+      case 'rename': {
+        // Undo a rename by moving the current (new) file back to its old path.
+        // The rename diff is stored as: "--- <oldRelPath>\n+++ <newRelPath>".
+        const oldRelative = this.parseRenameOldPath(change.diff);
+        if (!oldRelative) {
+          throw new Error('Could not determine original path for rename restoration');
+        }
+        const oldAbsolute = path.join(this.workspaceRoot, oldRelative);
+
+        if (!fs.existsSync(filePath)) {
+          throw new Error(`Renamed file no longer exists at ${filePath}`);
+        }
+
+        const oldDir = path.dirname(oldAbsolute);
+        if (!fs.existsSync(oldDir)) {
+          fs.mkdirSync(oldDir, { recursive: true });
+        }
+        fs.renameSync(filePath, oldAbsolute);
+
+        // Open the restored (original) path instead of the now-missing new path.
+        await vscode.window.showTextDocument(vscode.Uri.file(oldAbsolute));
+        return;
+      }
     }
 
     // Open the restored file in editor
     const uri = vscode.Uri.file(filePath);
     await vscode.window.showTextDocument(uri);
+  }
+
+  /**
+   * Parse the original (pre-rename) relative path out of a rename diff.
+   * Format: "--- <oldRelPath>\n+++ <newRelPath>\n[File renamed]".
+   */
+  private parseRenameOldPath(diff: string): string | null {
+    const match = diff.match(/^---\s+(.+)$/m);
+    return match ? match[1].trim() : null;
   }
 
   /**

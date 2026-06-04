@@ -10,6 +10,7 @@
 
 import { logger } from '../utils/logger';
 import { RERANKER_MODELS, PERFORMANCE } from '../constants';
+import { bm25Rank } from './bm25';
 
 export interface RerankerDocument {
   id: string;
@@ -62,6 +63,10 @@ export class RerankerService {
    * Check if reranker is available and enabled
    */
   isEnabled(): boolean {
+    // The local reranker needs no API key; cloud providers do.
+    if (this.config.provider === 'local') {
+      return this.enabled;
+    }
     return this.enabled && !!this.config.apiKey;
   }
 
@@ -90,9 +95,7 @@ export class RerankerService {
         case 'cohere':
           return await this.rerankWithCohere(query, documents, limit);
         case 'local':
-          // Future: Local cross-encoder implementation
-          logger.warn('Local reranker not yet implemented, using passthrough');
-          return this.passthroughRerank(documents, limit);
+          return this.rerankLocally(query, documents, limit);
         default:
           return this.passthroughRerank(documents, limit);
       }
@@ -300,6 +303,40 @@ export class RerankerService {
       }))
       .sort((a, b) => b.score - a.score)
       .slice(0, topK);
+  }
+
+  /**
+   * Local reranker: re-scores candidates with BM25 lexical relevance against
+   * the query and blends it with the original fusion score. Needs no network
+   * call or API key, so it is a sensible default when no cloud reranker is set.
+   */
+  private rerankLocally(
+    query: string,
+    documents: RerankerDocument[],
+    topK: number
+  ): RerankedResult[] {
+    const bm25 = bm25Rank(
+      query,
+      documents.map(doc => ({ id: doc.id, text: doc.text }))
+    );
+
+    // Normalize BM25 scores to 0-1 so the blend is well behaved.
+    const maxBm25 = bm25.reduce((m, r) => Math.max(m, r.score), 0) || 1;
+    const bm25ById = new Map(bm25.map(r => [r.id, r.score / maxBm25]));
+
+    const reranked = documents.map(doc => {
+      const lexical = bm25ById.get(doc.id) ?? 0;
+      const original = doc.originalScore ?? 0;
+      // Weight lexical relevance, but keep some of the original fusion signal.
+      return {
+        id: doc.id,
+        score: 0.7 * lexical + 0.3 * original,
+        originalScore: doc.originalScore,
+      };
+    });
+
+    reranked.sort((a, b) => b.score - a.score);
+    return reranked.slice(0, topK);
   }
 
   /**
