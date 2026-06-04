@@ -17,7 +17,8 @@ export type ExtensionToWebviewMessage =
   | { type: 'testConnectionResult'; data: TestConnectionResultData }
   | { type: 'chatResponse'; data: ChatResponseData }
   | { type: 'chatResponseChunk'; data: { chunk: string } }
-  | { type: 'chatResponseEnd'; data: { query: string } };
+  | { type: 'chatResponseEnd'; data: { query: string } }
+  | { type: 'bookmarkIds'; data: { ids: string[] } };
 
 // Message types from webview to extension
 export type WebviewToExtensionMessage =
@@ -34,6 +35,10 @@ export type WebviewToExtensionMessage =
   | { type: 'openFile'; data: { filePath: string; line?: number } }
   | { type: 'chat'; data: { message: string } }
   | { type: 'refresh' }
+  | { type: 'getBookmarkIds' }
+  | { type: 'toggleBookmark'; data: { changeId: string } }
+  | { type: 'getBookmarks' }
+  | { type: 'symbolHistory'; data: { symbol: string } }
   | { type: 'testConnection'; data: { provider: 'embedding' | 'llm' } };
 
 // Timeline data structures

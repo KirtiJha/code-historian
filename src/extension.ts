@@ -695,6 +695,62 @@ async function handleWebviewMessage(message: WebviewToExtensionMessage): Promise
         await sendStatus();
         break;
 
+      case 'getBookmarkIds': {
+        await sendBookmarkIds();
+        break;
+      }
+
+      case 'toggleBookmark': {
+        const { changeId } = message.data;
+        if (metadataDb.isBookmarked(changeId)) {
+          metadataDb.removeBookmark(changeId);
+        } else {
+          metadataDb.addBookmark(workspaceId, changeId);
+        }
+        await sendBookmarkIds();
+        break;
+      }
+
+      case 'getBookmarks': {
+        const bookmarks = metadataDb.getBookmarks(workspaceId, 200);
+        await webviewProvider.postMessage({
+          type: 'searchResults',
+          data: {
+            results: bookmarks.map(c => ({
+              change: convertToTimelineChange(c),
+              score: 1.0,
+              highlights: [],
+            })),
+            total: bookmarks.length,
+            query: '★ Bookmarks',
+            executionTime: 0,
+          },
+        });
+        break;
+      }
+
+      case 'symbolHistory': {
+        const symbol = message.data.symbol?.trim();
+        if (!symbol) {
+          break;
+        }
+        const changes = metadataDb.getSymbolHistory(workspaceId, symbol, 100);
+        await webviewProvider.postMessage({
+          type: 'searchResults',
+          data: {
+            results: changes.map(c => ({
+              change: convertToTimelineChange(c),
+              score: 1.0,
+              highlights: [],
+            })),
+            total: changes.length,
+            query: `Symbol: ${symbol}`,
+            executionTime: 0,
+          },
+        });
+        break;
+      }
+
       case 'chat': {
         // Handle AI chat from the webview with LLM-powered responses
         const chatMessage = message.data.message;
@@ -1044,6 +1100,14 @@ async function sendStatus(): Promise<void> {
   };
 
   await webviewProvider.postMessage({ type: 'status', data: status });
+}
+
+/**
+ * Send the set of bookmarked change IDs to the webview.
+ */
+async function sendBookmarkIds(): Promise<void> {
+  const ids = metadataDb.getBookmarks(workspaceId, 1000).map(c => c.id);
+  await webviewProvider.postMessage({ type: 'bookmarkIds', data: { ids } });
 }
 
 /**

@@ -15,12 +15,26 @@ interface SearchProps {
   loading: boolean;
   onSearch: (query: string, filters?: SearchRequest['filters']) => void;
   onClear: () => void;
+  bookmarkedIds?: Set<string>;
+  onToggleBookmark?: (changeId: string) => void;
+  onViewBookmarks?: () => void;
+  onSymbolSearch?: (symbol: string) => void;
 }
 
-export const Search: React.FC<SearchProps> = ({ results, loading, onSearch, onClear }) => {
+export const Search: React.FC<SearchProps> = ({
+  results,
+  loading,
+  onSearch,
+  onClear,
+  bookmarkedIds,
+  onToggleBookmark,
+  onViewBookmarks,
+  onSymbolSearch,
+}) => {
   const [query, setQuery] = useState('');
   const [showFilters, setShowFilters] = useState(false);
   const [filters, setFilters] = useState<SearchRequest['filters']>({});
+  const [symbolQuery, setSymbolQuery] = useState('');
 
   const debouncedQuery = useDebounce(query, 300);
 
@@ -74,6 +88,32 @@ export const Search: React.FC<SearchProps> = ({ results, loading, onSearch, onCl
           </Button>
         </div>
 
+        {/* Quick actions: symbol history + bookmarks */}
+        {(onSymbolSearch || onViewBookmarks) && (
+          <div className="flex items-center gap-2">
+            {onSymbolSearch && (
+              <Input
+                value={symbolQuery}
+                onChange={e => setSymbolQuery(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && symbolQuery.trim()) {
+                    onSymbolSearch(symbolQuery.trim());
+                  }
+                }}
+                placeholder="Symbol history (e.g. parseConfig)…"
+                leftIcon={<i className="codicon codicon-symbol-method" />}
+                className="flex-1"
+              />
+            )}
+            {onViewBookmarks && (
+              <Button variant="ghost" size="sm" onClick={onViewBookmarks} title="View bookmarks">
+                <i className="codicon codicon-bookmark" />
+                Bookmarks
+              </Button>
+            )}
+          </div>
+        )}
+
         {/* Filters */}
         {showFilters && <SearchFilters filters={filters} onChange={setFilters} />}
       </div>
@@ -121,6 +161,8 @@ export const Search: React.FC<SearchProps> = ({ results, loading, onSearch, onCl
                   key={result.change.id}
                   result={result}
                   onClick={() => handleResultClick(result)}
+                  isBookmarked={bookmarkedIds?.has(result.change.id) ?? false}
+                  onToggleBookmark={onToggleBookmark}
                 />
               ))}
             </div>
@@ -245,9 +287,16 @@ const SearchFilters: React.FC<SearchFiltersProps> = ({ filters = {}, onChange })
 interface SearchResultItemProps {
   result: SearchResult;
   onClick: () => void;
+  isBookmarked?: boolean;
+  onToggleBookmark?: (changeId: string) => void;
 }
 
-const SearchResultItem: React.FC<SearchResultItemProps> = ({ result, onClick }) => {
+const SearchResultItem: React.FC<SearchResultItemProps> = ({
+  result,
+  onClick,
+  isBookmarked = false,
+  onToggleBookmark,
+}) => {
   const { change, score, highlights, snippet } = result;
 
   const typeColors: Record<string, string> = {
@@ -273,9 +322,22 @@ const SearchResultItem: React.FC<SearchResultItemProps> = ({ result, onClick }) 
             {change.fileName}
           </span>
         </div>
-        <Badge variant="default" className="flex-shrink-0">
-          {Math.round(score * 100)}%
-        </Badge>
+        <div className="flex items-center gap-1 flex-shrink-0">
+          {onToggleBookmark && (
+            <button
+              onClick={e => {
+                e.stopPropagation();
+                onToggleBookmark(change.id);
+              }}
+              className={`hover:opacity-80 ${isBookmarked ? 'text-[var(--vscode-textLink-foreground)]' : 'text-[var(--vscode-descriptionForeground)]'}`}
+              title={isBookmarked ? 'Remove bookmark' : 'Bookmark this change'}
+              aria-pressed={isBookmarked}
+            >
+              <i className={`codicon ${isBookmarked ? 'codicon-bookmark' : 'codicon-bookmark'}`} />
+            </button>
+          )}
+          <Badge variant="default">{Math.round(score * 100)}%</Badge>
+        </div>
       </div>
 
       {/* Path */}

@@ -9,10 +9,13 @@ format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **Zero-config built-in embeddings.** A new `local` embedding provider (now the
   default) produces deterministic vectors with no API key, model download, or
   local server, so semantic search works on first run.
-- **Symbol time-travel.** New "Show Symbol History" command (Command Palette and
-  editor context menu) to see the evolution of a single function/class/variable.
-- **Bookmarks.** Pin important changes (e.g. "before the refactor") via the
-  "Toggle Bookmark for Change" command, backed by a new bookmarks table.
+- **Symbol time-travel.** "Show Symbol History" command (Command Palette and
+  editor context menu) plus clickable symbol tags in the timeline and a
+  dedicated symbol input in the Search panel.
+- **Bookmarks.** Pin important changes (e.g. "before the refactor") from the
+  timeline, change-detail panel, and search results (star toggle), with a
+  "Bookmarks" view in the Search panel. Backed by a new bookmarks table and the
+  "Toggle Bookmark for Change" command.
 - **Local reranker.** A free, offline BM25-based reranker now refines the top
   search candidates by default (no API key required).
 - **Real BM25 keyword ranking** for keyword search (candidate retrieval + BM25

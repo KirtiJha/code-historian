@@ -19,6 +19,7 @@ import {
   useToast,
   useKeyboardShortcut,
   useSendMessage,
+  useVsCodeMessage,
 } from './hooks';
 import { vscode } from './vscode-api';
 import type { ToastData, TimelineRequest, ChatResponseData } from '../types';
@@ -59,6 +60,54 @@ const App: React.FC = () => {
   const status = useStatus();
   const { toasts, dismiss } = useToast();
   const sendMessage = useSendMessage();
+
+  // Bookmarked change IDs (authoritative set comes from the extension).
+  const [bookmarkedIds, setBookmarkedIds] = useState<Set<string>>(new Set());
+  useVsCodeMessage('bookmarkIds', data => setBookmarkedIds(new Set(data.ids)));
+
+  // Request bookmarks once on mount.
+  useEffect(() => {
+    sendMessage({ type: 'getBookmarkIds' });
+  }, [sendMessage]);
+
+  // Switch to the Search tab whenever results arrive (e.g. from symbol history
+  // or the bookmarks view, which render in the search results surface).
+  const showSearchResults = useCallback(() => setActiveView('search'), []);
+  useVsCodeMessage('searchResults', showSearchResults);
+
+  const toggleBookmark = useCallback(
+    (changeId: string) => {
+      // Optimistic update; the extension will echo back the authoritative set.
+      setBookmarkedIds(prev => {
+        const next = new Set(prev);
+        if (next.has(changeId)) {
+          next.delete(changeId);
+        } else {
+          next.add(changeId);
+        }
+        return next;
+      });
+      sendMessage({ type: 'toggleBookmark', data: { changeId } });
+    },
+    [sendMessage]
+  );
+
+  const viewBookmarks = useCallback(() => {
+    sendMessage({ type: 'getBookmarks' });
+    setActiveView('search');
+  }, [sendMessage]);
+
+  const symbolSearch = useCallback(
+    (symbol: string) => {
+      const trimmed = symbol.trim();
+      if (!trimmed) {
+        return;
+      }
+      sendMessage({ type: 'symbolHistory', data: { symbol: trimmed } });
+      setActiveView('search');
+    },
+    [sendMessage]
+  );
 
   const hasChatHistory = chatMessages.length > 0;
 
@@ -267,6 +316,9 @@ const App: React.FC = () => {
             loading={timelineLoading}
             onFilter={filter as (filters: TimelineRequest) => void}
             onLoadMore={loadMore}
+            bookmarkedIds={bookmarkedIds}
+            onToggleBookmark={toggleBookmark}
+            onSymbolClick={symbolSearch}
           />
         )}
         {activeView === 'search' && (
@@ -275,6 +327,10 @@ const App: React.FC = () => {
             loading={searchLoading}
             onSearch={search}
             onClear={clearSearch}
+            bookmarkedIds={bookmarkedIds}
+            onToggleBookmark={toggleBookmark}
+            onViewBookmarks={viewBookmarks}
+            onSymbolSearch={symbolSearch}
           />
         )}
         {activeView === 'settings' && settings && (
