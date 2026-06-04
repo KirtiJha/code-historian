@@ -125,6 +125,26 @@ describe('MetadataDatabase', () => {
     expect(db.getChange('recent')).not.toBeNull();
   });
 
+  it('round-trips key/value settings', () => {
+    expect(db.getSetting('embedding.backend')).toBeUndefined();
+    db.setSetting('embedding.backend', 'local-hash:v1');
+    expect(db.getSetting('embedding.backend')).toBe('local-hash:v1');
+    // Upsert overwrites.
+    db.setSetting('embedding.backend', 'local-neural:Xenova/all-MiniLM-L6-v2');
+    expect(db.getSetting('embedding.backend')).toBe('local-neural:Xenova/all-MiniLM-L6-v2');
+  });
+
+  it('clears embedding ids so changes are re-indexed', () => {
+    db.insertChanges([makeChange({ id: 'e1' }), makeChange({ id: 'e2' })]);
+    db.updateEmbeddingId('e1', 'vec-1');
+    db.updateEmbeddingId('e2', 'vec-2');
+    expect(db.getChangesWithoutEmbeddings('ws')).toHaveLength(0);
+
+    const cleared = db.clearEmbeddingIds('ws');
+    expect(cleared).toBe(2);
+    expect(db.getChangesWithoutEmbeddings('ws')).toHaveLength(2);
+  });
+
   it('computes stats and serves them from cache', () => {
     db.insertChanges([makeChange({ id: 'st1' }), makeChange({ id: 'st2' })]);
     const stats = db.getStats('ws');

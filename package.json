@@ -227,7 +227,7 @@
           "default": "local",
           "description": "Embedding model provider",
           "enumDescriptions": [
-            "Built-in zero-config embeddings (no setup, works offline, lower quality)",
+            "Built-in zero-config neural embeddings (all-MiniLM-L6-v2, runs locally, no API key; falls back to a lightweight hashing embedding if the model can't load)",
             "Local Ollama server (no API key required)",
             "HuggingFace Inference API (free tier available)",
             "OpenAI API (requires API key)"
@@ -499,7 +499,7 @@
   "scripts": {
     "vscode:prepublish": "npm run build",
     "build": "npm run build:extension && npm run build:webview && npm run build:css",
-    "build:extension": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --external:@anthropic-ai/sdk --external:@google/generative-ai --external:@lancedb/lancedb --external:apache-arrow --format=cjs --platform=node --target=node18 --sourcemap",
+    "build:extension": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --external:@anthropic-ai/sdk --external:@google/generative-ai --external:@lancedb/lancedb --external:apache-arrow --external:@xenova/transformers --external:onnxruntime-node --external:sharp --format=cjs --platform=node --target=node18 --sourcemap",
     "build:webview": "esbuild ./src/webview/ui/App.tsx --bundle --outfile=dist/webview.js --format=iife --platform=browser --target=es2020 --loader:.css=empty --define:process.env.NODE_ENV=\\\"production\\\" --jsx=automatic",
     "build:css": "cp ./src/webview/ui/styles.css ./dist/webview.css",
     "watch": "npm run build:css && concurrently \"npm run watch:extension\" \"npm run watch:webview\" \"npm run watch:css\"",
@@ -551,5 +551,8 @@
     "@google/generative-ai": "^0.21.0",
     "@lancedb/lancedb": "^0.13.0",
     "apache-arrow": "^17.0.0"
+  },
+  "optionalDependencies": {
+    "@xenova/transformers": "^2.17.2"
   }
 }
