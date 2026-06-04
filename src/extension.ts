@@ -4,6 +4,7 @@
  */
 
 import * as vscode from 'vscode';
+import * as path from 'path';
 import { EXTENSION_ID, EVENTS, EMBEDDING_MODELS } from './constants';
 import { MetadataDatabase } from './database/metadata';
 import { VectorStore } from './database/vectorStore';
@@ -43,6 +44,9 @@ let webviewProvider: WebviewProvider;
 let currentSession: Session | null = null;
 let statusBarItem: vscode.StatusBarItem;
 let workspaceId: string;
+let storagePath: string;
+/** Resolves once the embedding service has finished (background) initialization. */
+let embeddingInitTask: Promise<void> = Promise.resolve();
 
 // Command IDs - must match package.json contributes.commands
 const COMMANDS = {
@@ -126,25 +130,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const hasCloudApiKey = embeddingConfig.apiKey && embeddingConfig.apiKey.length > 0;
     const isCloudProvider = ['huggingface', 'openai'].includes(embeddingConfig.provider);
 
-    if (embeddingService.isConfigured() && (hasCloudApiKey || !isCloudProvider)) {
-      // Only try to process if we have a valid config
-      // For cloud providers, we need an API key
-      // For Ollama, we'll try but catch errors gracefully
-      embeddingService
-        .processPendingChanges(workspaceId)
-        .then(count => {
-          if (count > 0) {
-            logger.info(`Processed ${count} pending changes for embeddings`);
-          }
-        })
-        .catch(err => {
-          // This is expected if Ollama isn't running or other provider issues
-          logger.debug('Background embedding processing skipped:', err.message || err);
-        });
-    } else {
-      logger.info('Embedding service not fully configured - skipping background embedding');
-      logger.info('Configure embedding provider and API key in Settings to enable semantic search');
-    }
+    // Wait for embedding init (and any backend re-index) to finish, then drain
+    // the backlog of changes that don't yet have embeddings. All in the
+    // background so activation isn't blocked on the model download.
+    embeddingInitTask
+      .then(() => {
+        if (!embeddingService.isConfigured() || (isCloudProvider && !hasCloudApiKey)) {
+          // Cloud providers need an API key; local/ollama can proceed.
+          logger.info('Embedding service not fully configured - skipping background embedding');
+          return 0;
+        }
+        return embeddingService.embedAllPending(workspaceId);
+      })
+      .then(count => {
+        if (count > 0) {
+          logger.info(`Processed ${count} pending changes for embeddings`);
+        }
+      })
+      .catch(err => {
+        // Expected if Ollama isn't running or other provider issues.
+        logger.debug('Background embedding processing skipped:', err.message || err);
+      });
 
     // Update status bar
     statusBarItem.text = '$(history) Code Historian';
@@ -192,7 +198,7 @@ export async function deactivate(): Promise<void> {
  * Initialize all services
  */
 async function initializeServices(context: vscode.ExtensionContext): Promise<void> {
-  const storagePath = context.globalStorageUri.fsPath;
+  storagePath = context.globalStorageUri.fsPath;
   const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || '';
   workspaceId = generateWorkspaceId(workspaceRoot);
 
@@ -207,9 +213,18 @@ async function initializeServices(context: vscode.ExtensionContext): Promise<voi
   vectorStore = new VectorStore(storagePath, embeddingConfig.dimensions);
   await vectorStore.initialize();
 
-  // Initialize embedding service
+  // Initialize embedding service. The built-in neural backend may need to
+  // download model weights on first run, so initialization (and the follow-up
+  // re-index check) runs in the background and must NOT block activation. Other
+  // services only hold a reference; they call into it lazily once it's ready.
   embeddingService = new EmbeddingService(embeddingConfig, vectorStore, metadataDb);
-  await embeddingService.initialize();
+  embeddingInitTask = embeddingService
+    .initialize()
+    .then(() => reindexIfBackendChanged())
+    .then(() => undefined)
+    .catch(err => {
+      logger.warn('Embedding initialization failed', err as Error);
+    });
 
   // Initialize search engine
   // Note: Cross-encoder reranking is disabled because HuggingFace's free inference API
@@ -1296,7 +1311,9 @@ async function updateSettings(settings: Partial<SettingsData>): Promise<void> {
 
     // Now update embedding service with full config including API key
     const embeddingConfig = getEmbeddingConfig();
-    embeddingService.updateConfig(embeddingConfig);
+    await embeddingService.updateConfig(embeddingConfig);
+    // The backend may have changed (e.g. provider switch); rebuild if needed.
+    await reindexIfBackendChanged();
   }
 
   // LLM settings
@@ -1428,7 +1445,52 @@ function getEmbeddingConfig(): EmbeddingConfig {
     apiKey,
     batchSize: config.get('embedding.batchSize', 32),
     maxTokens: config.get('embedding.maxTokens', 8192),
+    // Built-in neural model weights are cached under the extension's storage dir.
+    modelCacheDir: storagePath ? path.join(storagePath, 'models') : undefined,
   };
+}
+
+/**
+ * If the embedding backend's signature changed since we last indexed (e.g. the
+ * built-in provider upgraded from hashing to a neural model, or the user
+ * switched providers), the stored vectors live in an incompatible space. Clear
+ * them and reset embedding ids so the backlog is rebuilt with the new backend.
+ *
+ * Returns true if a rebuild was triggered.
+ */
+async function reindexIfBackendChanged(): Promise<boolean> {
+  try {
+    if (!embeddingService.isConfigured()) {
+      return false;
+    }
+
+    const signature = embeddingService.getBackendSignature();
+    const stored = metadataDb.getSetting('embedding.backend');
+
+    if (!stored) {
+      // First run with signature tracking — record it, nothing to rebuild.
+      metadataDb.setSetting('embedding.backend', signature);
+      return false;
+    }
+
+    if (stored === signature) {
+      return false;
+    }
+
+    logger.info(`Embedding backend changed (${stored} -> ${signature}); rebuilding vector index`);
+    try {
+      await vectorStore.clear();
+    } catch (error) {
+      logger.warn('Failed to clear vector store during re-index', error as Error);
+    }
+    const cleared = metadataDb.clearEmbeddingIds(workspaceId);
+    metadataDb.setSetting('embedding.backend', signature);
+    logger.info(`Reset ${cleared} change(s) for re-embedding`);
+    return true;
+  } catch (error) {
+    logger.warn('Embedding backend re-index check failed', error as Error);
+    return false;
+  }
 }
 
 /**

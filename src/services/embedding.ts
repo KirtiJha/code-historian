@@ -10,7 +10,14 @@ import { eventEmitter } from '../utils/events';
 import { logger } from '../utils/logger';
 import { EVENTS, PERFORMANCE, EMBEDDING_MODELS } from '../constants';
 import { batchArray, retry, generateContentHash } from '../utils';
-import { localEmbed, LOCAL_EMBEDDING_DIMENSIONS } from './localEmbedding';
+import { localEmbed } from './localEmbedding';
+import {
+  getNeuralEmbedder,
+  NEURAL_MODEL_ID,
+  NEURAL_EMBEDDING_DIMENSIONS,
+  type NeuralEmbedder,
+  type TransformersLoader,
+} from './neuralEmbedding';
 
 /**
  * Base interface for embedding providers
@@ -19,32 +26,72 @@ interface IEmbeddingProvider {
   embed(text: string): Promise<number[]>;
   embedBatch(texts: string[]): Promise<number[][]>;
   getModelInfo(): { dimensions: number; maxTokens: number };
+  /** Optional async setup (e.g. loading a local model). */
+  init?(): Promise<void>;
+  /**
+   * Stable identifier for the embedding space this provider produces. When it
+   * changes, previously stored vectors are incompatible and must be re-indexed.
+   */
+  getSignature?(): string;
 }
 
 /**
  * Built-in, zero-configuration embedding provider.
  *
- * Uses a deterministic hashing embedding so semantic-ish search works on first
- * run without Ollama, an API key, or any model download. Lower quality than a
- * neural model, but a real upgrade over keyword-only search.
+ * Prefers a small neural model (all-MiniLM-L6-v2) run locally via Transformers.js
+ * — no API key, no server, weights cached after first download. If that model
+ * can't be loaded (e.g. the native ONNX runtime is unavailable on the platform),
+ * it transparently falls back to a deterministic hashing embedding so search
+ * always works. Both backends are 384-dimensional.
  */
-class LocalEmbeddingProvider implements IEmbeddingProvider {
-  private dimensions: number;
+export class BuiltInEmbeddingProvider implements IEmbeddingProvider {
+  private readonly dimensions = NEURAL_EMBEDDING_DIMENSIONS; // === LOCAL_EMBEDDING_DIMENSIONS
+  private neural: NeuralEmbedder | null = null;
+  private mode: 'neural' | 'hash' = 'hash';
 
-  constructor(dimensions: number = LOCAL_EMBEDDING_DIMENSIONS) {
-    this.dimensions = dimensions;
+  constructor(
+    private readonly cacheDir?: string,
+    private readonly loader?: TransformersLoader
+  ) {}
+
+  async init(): Promise<void> {
+    if (!this.cacheDir) {
+      // No place to cache weights — stick with the hashing backend.
+      this.mode = 'hash';
+      return;
+    }
+    try {
+      this.neural = await getNeuralEmbedder(this.cacheDir, this.loader);
+      this.mode = 'neural';
+    } catch (error) {
+      logger.warn(
+        `Built-in neural embeddings unavailable, using hashing fallback: ${(error as Error).message}`
+      );
+      this.neural = null;
+      this.mode = 'hash';
+    }
   }
 
   async embed(text: string): Promise<number[]> {
-    return localEmbed(text, this.dimensions);
+    return (await this.embedBatch([text]))[0];
   }
 
   async embedBatch(texts: string[]): Promise<number[][]> {
+    if (this.mode === 'neural' && this.neural) {
+      // Deliberately do NOT fall back to hashing on a per-call error: that would
+      // mix two incompatible embedding spaces in one index. Let it throw so the
+      // change stays unembedded and is retried later.
+      return this.neural.embedBatch(texts);
+    }
     return texts.map(text => localEmbed(text, this.dimensions));
   }
 
   getModelInfo() {
-    return { dimensions: this.dimensions, maxTokens: 8192 };
+    return { dimensions: this.dimensions, maxTokens: this.mode === 'neural' ? 256 : 8192 };
+  }
+
+  getSignature(): string {
+    return this.mode === 'neural' ? `local-neural:${NEURAL_MODEL_ID}` : 'local-hash:v1';
   }
 }
 
@@ -267,6 +314,7 @@ export class EmbeddingService {
   async initialize(): Promise<void> {
     try {
       this.provider = this.createProvider();
+      await this.provider.init?.();
       logger.info(
         `Embedding service initialized with ${this.config.provider}/${this.config.model}`
       );
@@ -285,7 +333,7 @@ export class EmbeddingService {
   private createProvider(): IEmbeddingProvider {
     switch (this.config.provider) {
       case 'local':
-        return new LocalEmbeddingProvider(this.config.dimensions || LOCAL_EMBEDDING_DIMENSIONS);
+        return new BuiltInEmbeddingProvider(this.config.modelCacheDir);
 
       case 'ollama':
         return new OllamaEmbeddingProvider(
@@ -308,8 +356,21 @@ export class EmbeddingService {
       default:
         // Fall back to the built-in local provider so search always works.
         logger.warn(`Unknown provider "${this.config.provider}", falling back to built-in local embeddings`);
-        return new LocalEmbeddingProvider(this.config.dimensions || LOCAL_EMBEDDING_DIMENSIONS);
+        return new BuiltInEmbeddingProvider(this.config.modelCacheDir);
     }
+  }
+
+  /**
+   * Stable signature for the current embedding space. When this changes (e.g.
+   * the built-in backend upgrades from hashing to neural, or the user switches
+   * providers/models), stored vectors are no longer comparable and the index
+   * must be rebuilt.
+   */
+  getBackendSignature(): string {
+    if (this.provider?.getSignature) {
+      return this.provider.getSignature();
+    }
+    return `${this.config.provider}:${this.config.model}:${this.config.dimensions}`;
   }
 
   /**
@@ -322,10 +383,11 @@ export class EmbeddingService {
   /**
    * Update configuration
    */
-  updateConfig(config: Partial<EmbeddingConfig>): void {
+  async updateConfig(config: Partial<EmbeddingConfig>): Promise<void> {
     this.config = { ...this.config, ...config };
     try {
       this.provider = this.createProvider();
+      await this.provider.init?.();
       logger.info(`Embedding config updated: ${this.config.provider}/${this.config.model}`);
     } catch (error) {
       logger.warn(`Failed to update embedding config: ${(error as Error).message}`);
@@ -487,6 +549,25 @@ export class EmbeddingService {
 
     await this.processChanges(pendingChanges);
     return pendingChanges.length;
+  }
+
+  /**
+   * Embed every change that doesn't yet have an embedding, in repeated batches
+   * until the backlog is drained. Used to rebuild the index after the embedding
+   * backend changes.
+   */
+  async embedAllPending(workspaceId: string): Promise<number> {
+    let total = 0;
+    // Each pass drains one batch; guard against an unbounded loop if a batch
+    // somehow fails to mark its rows as embedded.
+    for (let pass = 0; pass < 100000; pass++) {
+      const processed = await this.processPendingChanges(workspaceId);
+      if (processed === 0) {
+        break;
+      }
+      total += processed;
+    }
+    return total;
   }
 
   /**

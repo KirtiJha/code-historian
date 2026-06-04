@@ -647,6 +647,48 @@ export class MetadataDatabase {
   }
 
   /**
+   * Clear the embedding id on every change in a workspace, so they are picked up
+   * for re-embedding. Used when the embedding backend changes.
+   */
+  clearEmbeddingIds(workspaceId: string): number {
+    if (!this.db) throw new Error('Database not initialized');
+
+    this.db.run(`UPDATE ${TABLES.CHANGES} SET embedding_id = NULL WHERE workspace_id = ?`, [
+      workspaceId,
+    ]);
+    const affected = this.db.getRowsModified();
+    this.markDirty();
+    return affected;
+  }
+
+  /**
+   * Read a persisted key/value setting (returns undefined if absent).
+   */
+  getSetting(key: string): string | undefined {
+    if (!this.db) throw new Error('Database not initialized');
+
+    const results = this.db.exec(`SELECT value FROM ${TABLES.SETTINGS} WHERE key = ?`, [key]);
+    if (results.length === 0 || results[0].values.length === 0) {
+      return undefined;
+    }
+    return results[0].values[0][0] as string;
+  }
+
+  /**
+   * Persist a key/value setting.
+   */
+  setSetting(key: string, value: string): void {
+    if (!this.db) throw new Error('Database not initialized');
+
+    this.db.run(
+      `INSERT INTO ${TABLES.SETTINGS} (key, value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      [key, value, Date.now()]
+    );
+    this.markDirty();
+  }
+
+  /**
    * Get changes without embeddings
    */
   getChangesWithoutEmbeddings(workspaceId: string, limit: number = 100): ChangeRecord[] {
