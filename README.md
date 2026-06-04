@@ -34,8 +34,8 @@
 - **Hybrid search** combining vector similarity and keyword matching (BM25)
 - Context-aware results with relevant code snippets
 - Temporal filtering: *"Changes from last week"*
-- **Works with zero configuration** (built-in local embeddings) — or plug in
-  Ollama, HuggingFace, or OpenAI for higher quality
+- **Works with zero configuration** — a neural embedding model (all-MiniLM-L6-v2)
+  runs locally out of the box; or plug in Ollama, HuggingFace, or OpenAI
 - **Symbol time-travel**: trace the history of a single function/class/variable
 
 ### 💬 **Chat Integration**
@@ -101,14 +101,16 @@ Code Historian supports multiple embedding providers for semantic search:
 
 | Provider | Model | Local | Cost | Dimensions | Setup |
 |----------|-------|:-----:|------|:----------:|-------|
-| **Built-in** (default) | hashing embedding | ✅ | Free | 384 | None — works offline |
+| **Built-in** (default) | all-MiniLM-L6-v2 (neural) | ✅ | Free | 384 | None — runs locally |
 | **Ollama** | nomic-embed-text | ✅ | Free | 768 | Install Ollama |
 | **HuggingFace** | BAAI/bge-large-en-v1.5 | ❌ | Free tier | 1024 | API token |
 | **OpenAI** | text-embedding-3-small | ❌ | Paid | 1536 | API key |
 
-The **built-in** provider needs no configuration and works out of the box (lower
-quality than a neural model). Switch to Ollama / HuggingFace / OpenAI for stronger
-semantic search:
+The **built-in** provider needs no configuration and runs a small neural
+sentence-transformer (all-MiniLM-L6-v2) locally via Transformers.js — the model
+(~23 MB) is downloaded once and cached for offline use. If the local ONNX runtime
+can't load, it automatically falls back to a lightweight hashing embedding so
+search always works. Switch to Ollama / HuggingFace / OpenAI for other models:
 
 ```json
 {

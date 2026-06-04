@@ -6,6 +6,22 @@ format is based on [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- **Built-in neural embeddings.** The zero-config `local` provider now runs a
+  small sentence-transformer (all-MiniLM-L6-v2, 384-dim) locally via
+  Transformers.js — no API key, no server, weights cached after a one-time
+  ~23 MB download. This substantially improves semantic-search recall over the
+  previous hashing embedding, which is kept as an automatic fallback when the
+  ONNX runtime can't load (e.g. unsupported platform). The model loads in the
+  background so activation is never blocked.
+  - When the embedding backend changes (hashing → neural, or a provider switch),
+    the vector index is automatically rebuilt so old and new vectors are never
+    mixed. A backend signature is tracked in the metadata DB to detect this.
+  - Added `embedAllPending()` to drain the full backlog when re-indexing.
+  - `@xenova/transformers` is an **optional** dependency: if it (or its native
+    ONNX runtime) isn't installed, the extension still works on the hashing
+    fallback. It ships via the platform-specific packaging (see Fixed below);
+    `onnxruntime-node`'s other-platform binaries and the unused `onnxruntime-web`
+    browser/WASM backend (~74 MB) are trimmed from each `.vsix`.
 - **Symbol extraction.** Captured changes now record the functions/classes they
   touched (via VS Code's document symbol provider), so symbol history, the
   clickable symbol tags, and symbol-aware search actually work. Also records the

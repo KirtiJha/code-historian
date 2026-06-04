@@ -93,6 +93,8 @@ export interface EmbeddingConfig {
   apiKey?: string;
   batchSize: number;
   maxTokens: number;
+  /** Where the built-in neural model weights are cached (extension storage). */
+  modelCacheDir?: string;
 }
 
 export interface EmbeddingRecord {
