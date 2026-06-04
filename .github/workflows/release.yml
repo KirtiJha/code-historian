@@ -53,7 +53,10 @@ jobs:
         shell: bash
 
       - name: Package
-        run: npx vsce package --target ${{ matrix.target }} -o code-historian-${{ matrix.target }}-${{ github.ref_name }}.vsix
+        # Uses the helper so onnxruntime-node is trimmed to this target's binary
+        # (it ships all platforms in one package; vsce names the output
+        # code-historian-<target>-<version>.vsix automatically).
+        run: node scripts/package-target.mjs ${{ matrix.target }}
         shell: bash
 
       - name: Upload artifact

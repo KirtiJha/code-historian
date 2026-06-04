@@ -31,8 +31,15 @@ coverage/**
 CONTRIBUTING.md
 
 # Trim cruft from shipped production dependencies (never required at runtime).
-# These deliberately do NOT match *.js, *.json, *.node or *.wasm.
+# These deliberately do NOT match *.js, *.json or *.node.
 node_modules/**/*.ts
 node_modules/**/*.map
 node_modules/**/*.md
 node_modules/**/{test,tests,docs,example,examples,.github}/**
+
+# The extension host runs on Node, where @xenova/transformers uses the
+# onnxruntime-node native backend. The onnxruntime-web (browser/WASM) backend and
+# its ~74 MB of bundled .wasm files are never loaded here — keep the JS so any
+# `require` resolves, but drop the binaries.
+node_modules/onnxruntime-web/dist/*.wasm
+node_modules/@xenova/transformers/dist/*.wasm
