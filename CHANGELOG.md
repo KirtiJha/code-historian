@@ -19,9 +19,9 @@ format is based on [Keep a Changelog](https://keepachangelog.com/).
   - Added `embedAllPending()` to drain the full backlog when re-indexing.
   - `@xenova/transformers` is an **optional** dependency: if it (or its native
     ONNX runtime) isn't installed, the extension still works on the hashing
-    fallback. *Packaging note:* like the existing `@lancedb/lancedb` dependency,
-    it is loaded at runtime from `node_modules`, so a packaged `.vsix` must ship
-    it (platform-specific packaging is recommended to keep size down).
+    fallback. It ships via the platform-specific packaging (see Fixed below);
+    `onnxruntime-node`'s other-platform binaries and the unused `onnxruntime-web`
+    browser/WASM backend (~74 MB) are trimmed from each `.vsix`.
 - **Symbol extraction.** Captured changes now record the functions/classes they
   touched (via VS Code's document symbol provider), so symbol history, the
   clickable symbol tags, and symbol-aware search actually work. Also records the
