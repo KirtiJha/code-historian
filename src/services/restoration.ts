@@ -101,6 +101,7 @@ export class RestorationEngine {
         filePath,
         linesRestored: change.linesAdded + change.linesDeleted,
         backupCreated: backup !== null,
+        backupId: backup?.id,
         branchCreated: createdBranch,
       };
 
@@ -491,6 +492,35 @@ export class RestorationEngine {
       restoredUri,
       `${path.basename(filePath)}: Current ↔ Restored`
     );
+  }
+
+  /**
+   * Open a change's unified diff in the editor (rendered with diff syntax
+   * highlighting). Works even when the file no longer exists, since it shows the
+   * stored diff rather than reconstructing file content.
+   */
+  async openDiff(changeId: string): Promise<void> {
+    const change = this.database.getChange(changeId);
+    if (!change) {
+      throw new Error(`Change not found: ${changeId}`);
+    }
+
+    const tempDir = path.join(this.storagePath, 'temp');
+    if (!fs.existsSync(tempDir)) {
+      fs.mkdirSync(tempDir, { recursive: true });
+    }
+
+    const safeName = path.basename(change.filePath).replace(/[^\w.-]/g, '_');
+    const tempFile = path.join(tempDir, `${safeName}.${changeId.slice(-8)}.diff`);
+    const header =
+      `# ${change.filePath}\n` +
+      `# ${new Date(change.timestamp).toLocaleString()} · ` +
+      `+${change.linesAdded}/-${change.linesDeleted}\n`;
+    fs.writeFileSync(tempFile, header + change.diff, 'utf-8');
+
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(tempFile));
+    await vscode.languages.setTextDocumentLanguage(doc, 'diff');
+    await vscode.window.showTextDocument(doc, { preview: true });
   }
 
   /**

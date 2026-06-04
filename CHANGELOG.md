@@ -6,6 +6,33 @@ format is based on [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- **Symbol extraction.** Captured changes now record the functions/classes they
+  touched (via VS Code's document symbol provider), so symbol history, the
+  clickable symbol tags, and symbol-aware search actually work. Also records the
+  active function/class for each change.
+- **Inline history CodeLens.** Unobtrusive lenses above a file ("N changes in
+  history") and its functions/classes ("k versions"), gated by
+  `codeHistorian.ui.showInlineHistory`. Click to jump to the file or symbol
+  history.
+- **Undo a restore.** Restoring now offers a one-click Undo via a native
+  notification (backed by the existing backup mechanism).
+- **Native diff actions.** "Compare with current" opens VS Code's diff editor
+  (file now ↔ before this change); "Open diff" shows the change's unified diff
+  with syntax highlighting.
+- **`codeHistorian.debug` setting** to opt into verbose DEBUG logging.
+- DB-layer integration tests (compression, BM25 ranking, bookmarks, retention,
+  symbol/file lookup) running against sql.js in Node.
+
+### Fixed
+- **Duplicate embeddings.** Changes were embedded before their rows were
+  inserted, leaving `embedding_id` NULL and causing re-embedding (a duplicate
+  vector) on every restart. Embedding now happens after the flush.
+- **File history** used an absolute path against relative-path records and
+  returned nothing; it now matches correctly.
+- API keys and full settings are no longer written to the output channel, and
+  the output panel no longer pops open on every settings save.
+
+### Added (previously)
 - **Zero-config built-in embeddings.** A new `local` embedding provider (now the
   default) produces deterministic vectors with no API key, model download, or
   local server, so semantic search works on first run.

@@ -10,6 +10,7 @@ type EventCallback<T> = (data: T) => void;
 
 interface EventMap {
   [EVENTS.CHANGE_CAPTURED]: ChangeRecord;
+  [EVENTS.CHANGES_FLUSHED]: ChangeRecord[];
   [EVENTS.SESSION_STARTED]: Session;
   [EVENTS.SESSION_ENDED]: Session;
   [EVENTS.SEARCH_COMPLETED]: SearchResult[];

@@ -389,6 +389,7 @@ export const WEBVIEW_IDS = {
 // Event names
 export const EVENTS = {
   CHANGE_CAPTURED: 'change:captured',
+  CHANGES_FLUSHED: 'changes:flushed',
   SESSION_STARTED: 'session:started',
   SESSION_ENDED: 'session:ended',
   SEARCH_COMPLETED: 'search:completed',

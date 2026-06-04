@@ -574,6 +574,26 @@ export class MetadataDatabase {
   }
 
   /**
+   * Get changes for a specific file by its workspace-relative path (exact match).
+   */
+  getChangesForFile(workspaceId: string, relativePath: string, limit: number = 100): ChangeRecord[] {
+    if (!this.db) throw new Error('Database not initialized');
+
+    const results = this.db.exec(
+      `SELECT * FROM ${TABLES.CHANGES}
+       WHERE workspace_id = ? AND file_path = ?
+       ORDER BY timestamp DESC
+       LIMIT ?`,
+      [workspaceId, relativePath, limit]
+    );
+
+    if (results.length === 0) {
+      return [];
+    }
+    return results[0].values.map(row => this.resultToChangeRecord(results[0].columns, row));
+  }
+
+  /**
    * Find the history of a specific symbol (function/class/variable name).
    * Matches the stored `symbols` JSON array and the searchable text.
    */
