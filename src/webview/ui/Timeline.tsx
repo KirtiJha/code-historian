@@ -13,6 +13,7 @@ import type {
   ExtensionToWebviewMessage,
 } from '../types';
 import { Button, Input, Badge, Select, EmptyState, Spinner, Tooltip } from './components';
+import { computeLineDiff } from './diffUtils';
 import { useDebounce, useIntersectionObserver } from './hooks';
 import { vscode } from './vscode-api';
 
@@ -1212,18 +1213,9 @@ const DiffView: React.FC<{ details: ChangeDetailsData | null }> = ({ details }) 
     // Parse the unified diff
     diffLines = parseUnifiedDiff(rawDiff);
   } else if (oldContent || newContent) {
-    // Fallback: simple line comparison
-    const oldLines = (oldContent || '').split('\n');
-    const newLines = (newContent || '').split('\n');
-
-    newLines.forEach((line, i) => {
-      const inOld = oldLines.includes(line);
-      diffLines.push({
-        type: inOld ? 'context' : 'added',
-        content: line,
-        newLineNum: i + 1,
-      });
-    });
+    // Fallback: proper LCS line diff so deletions are shown too (not just
+    // additions/context like the previous naive comparison).
+    diffLines = computeLineDiff(oldContent || '', newContent || '');
   }
 
   // Filter out header lines for display, but keep them for structure

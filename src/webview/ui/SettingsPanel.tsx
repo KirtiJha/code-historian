@@ -36,7 +36,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onUpdate
   useEffect(() => {
     if (isSaving) {
       // We just saved - the settings prop now contains confirmed values
-      console.log('SettingsPanel: Received confirmed settings after save', settings);
       setLocalSettings(settings);
       setHasChanges(false);
       setIsSaving(false);
@@ -44,7 +43,6 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onUpdate
       // Not saving and no unsaved changes - sync from props
       const settingsChanged = JSON.stringify(settings) !== JSON.stringify(localSettings);
       if (settingsChanged) {
-        console.log('SettingsPanel: Syncing from props (no unsaved changes)', settings);
         setLocalSettings(settings);
       }
     }
@@ -52,19 +50,16 @@ export const SettingsPanel: React.FC<SettingsPanelProps> = ({ settings, onUpdate
 
   const updateLocal = useCallback(
     <K extends keyof SettingsData>(category: K, updates: Partial<SettingsData[K]>) => {
-      console.log('SettingsPanel: updateLocal called', category, updates);
       setLocalSettings(prev => ({
         ...prev,
         [category]: { ...prev[category], ...updates },
       }));
       setHasChanges(true);
-      console.log('SettingsPanel: hasChanges set to true');
     },
     []
   );
 
   const handleSave = useCallback(() => {
-    console.log('SettingsPanel: Saving settings', JSON.stringify(localSettings, null, 2));
     setIsSaving(true); // Mark that we're saving - don't reset hasChanges until confirmed
     onUpdate(localSettings);
   }, [localSettings, onUpdate]);

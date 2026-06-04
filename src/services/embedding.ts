@@ -10,6 +10,7 @@ import { eventEmitter } from '../utils/events';
 import { logger } from '../utils/logger';
 import { EVENTS, PERFORMANCE, EMBEDDING_MODELS } from '../constants';
 import { batchArray, retry, generateContentHash } from '../utils';
+import { localEmbed, LOCAL_EMBEDDING_DIMENSIONS } from './localEmbedding';
 
 /**
  * Base interface for embedding providers
@@ -18,6 +19,33 @@ interface IEmbeddingProvider {
   embed(text: string): Promise<number[]>;
   embedBatch(texts: string[]): Promise<number[][]>;
   getModelInfo(): { dimensions: number; maxTokens: number };
+}
+
+/**
+ * Built-in, zero-configuration embedding provider.
+ *
+ * Uses a deterministic hashing embedding so semantic-ish search works on first
+ * run without Ollama, an API key, or any model download. Lower quality than a
+ * neural model, but a real upgrade over keyword-only search.
+ */
+class LocalEmbeddingProvider implements IEmbeddingProvider {
+  private dimensions: number;
+
+  constructor(dimensions: number = LOCAL_EMBEDDING_DIMENSIONS) {
+    this.dimensions = dimensions;
+  }
+
+  async embed(text: string): Promise<number[]> {
+    return localEmbed(text, this.dimensions);
+  }
+
+  async embedBatch(texts: string[]): Promise<number[][]> {
+    return texts.map(text => localEmbed(text, this.dimensions));
+  }
+
+  getModelInfo() {
+    return { dimensions: this.dimensions, maxTokens: 8192 };
+  }
 }
 
 /**
@@ -256,6 +284,9 @@ export class EmbeddingService {
    */
   private createProvider(): IEmbeddingProvider {
     switch (this.config.provider) {
+      case 'local':
+        return new LocalEmbeddingProvider(this.config.dimensions || LOCAL_EMBEDDING_DIMENSIONS);
+
       case 'ollama':
         return new OllamaEmbeddingProvider(
           this.config.endpoint || 'http://localhost:11434',
@@ -275,12 +306,9 @@ export class EmbeddingService {
         return new HuggingFaceEmbeddingProvider(this.config.apiKey, this.config.model);
 
       default:
-        // Fall back to Ollama as default local provider
-        logger.warn(`Unknown provider "${this.config.provider}", falling back to Ollama`);
-        return new OllamaEmbeddingProvider(
-          this.config.endpoint || 'http://localhost:11434',
-          'nomic-embed-text'
-        );
+        // Fall back to the built-in local provider so search always works.
+        logger.warn(`Unknown provider "${this.config.provider}", falling back to built-in local embeddings`);
+        return new LocalEmbeddingProvider(this.config.dimensions || LOCAL_EMBEDDING_DIMENSIONS);
     }
   }
 

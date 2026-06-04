@@ -8,6 +8,7 @@ import type { SearchResultsData, SearchResult, SearchRequest } from '../types';
 import { Button, Input, Badge, Card, Select, Spinner, EmptyState } from './components';
 import { useDebounce } from './hooks';
 import { vscode } from './vscode-api';
+import { parseHighlightSegments } from '../../services/sanitize';
 
 interface SearchProps {
   results: SearchResultsData | null;
@@ -315,27 +316,27 @@ const SearchResultItem: React.FC<SearchResultItemProps> = ({ result, onClick }) 
   );
 };
 
-// Highlighted text component
+// Highlighted text component.
+// Parses <mark>…</mark> markers into structured segments and renders them as
+// React text nodes — the raw string is never injected as HTML, so there is no
+// XSS surface even if a snippet contains markup.
 const HighlightedText: React.FC<{ text: string }> = ({ text }) => {
-  // Simple highlight for matching parts (assuming they're wrapped in <mark>)
-  const parts = text.split(/(<mark>.*?<\/mark>)/g);
+  const segments = parseHighlightSegments(text);
 
   return (
     <>
-      {parts.map((part, i) => {
-        if (part.startsWith('<mark>') && part.endsWith('</mark>')) {
-          const content = part.slice(6, -7);
-          return (
-            <span
-              key={i}
-              className="bg-[var(--vscode-editor-findMatchHighlightBackground)] px-0.5 rounded"
-            >
-              {content}
-            </span>
-          );
-        }
-        return <span key={i}>{part}</span>;
-      })}
+      {segments.map((segment, i) =>
+        segment.highlighted ? (
+          <span
+            key={i}
+            className="bg-[var(--vscode-editor-findMatchHighlightBackground)] px-0.5 rounded"
+          >
+            {segment.text}
+          </span>
+        ) : (
+          <span key={i}>{segment.text}</span>
+        )
+      )}
     </>
   );
 };

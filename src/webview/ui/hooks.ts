@@ -39,7 +39,6 @@ export function useVsCodeMessage<T extends ExtensionToWebviewMessage['type']>(
  */
 export function useSendMessage(): (message: WebviewToExtensionMessage) => void {
   return useCallback((message: WebviewToExtensionMessage) => {
-    console.log('useSendMessage: Sending message to extension:', message.type, message);
     vscode.postMessage(message);
   }, []);
 }

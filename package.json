@@ -80,6 +80,30 @@
         "title": "Show File History",
         "category": "Code Historian",
         "icon": "$(git-commit)"
+      },
+      {
+        "command": "codeHistorian.showSymbolHistory",
+        "title": "Show Symbol History",
+        "category": "Code Historian",
+        "icon": "$(symbol-method)"
+      },
+      {
+        "command": "codeHistorian.toggleBookmark",
+        "title": "Toggle Bookmark for Change",
+        "category": "Code Historian",
+        "icon": "$(bookmark)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "codeHistorian.openTimeline",
+        "key": "ctrl+shift+h",
+        "mac": "cmd+shift+h"
+      },
+      {
+        "command": "codeHistorian.searchHistory",
+        "key": "ctrl+alt+f",
+        "mac": "cmd+alt+f"
       }
     ],
     "viewsContainers": {
@@ -124,6 +148,11 @@
       "editor/context": [
         {
           "command": "codeHistorian.showFileHistory",
+          "group": "codeHistorian",
+          "when": "editorTextFocus"
+        },
+        {
+          "command": "codeHistorian.showSymbolHistory",
           "group": "codeHistorian",
           "when": "editorTextFocus"
         }
@@ -190,13 +219,15 @@
         "codeHistorian.embedding.provider": {
           "type": "string",
           "enum": [
+            "local",
             "ollama",
             "huggingface",
             "openai"
           ],
-          "default": "ollama",
+          "default": "local",
           "description": "Embedding model provider",
           "enumDescriptions": [
+            "Built-in zero-config embeddings (no setup, works offline, lower quality)",
             "Local Ollama server (no API key required)",
             "HuggingFace Inference API (free tier available)",
             "OpenAI API (requires API key)"
@@ -481,6 +512,7 @@
     "clean": "rm -rf dist node_modules"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.4",
     "@types/diff": "^6.0.0",
     "@types/node": "^20.17.9",
     "@types/react": "^18.3.12",
@@ -496,6 +528,7 @@
     "eslint": "^9.16.0",
     "prettier": "^3.4.2",
     "typescript": "^5.7.2",
+    "typescript-eslint": "^8.60.1",
     "vitest": "^2.1.8"
   },
   "dependencies": {

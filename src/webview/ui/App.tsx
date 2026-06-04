@@ -107,13 +107,15 @@ const App: React.FC = () => {
           ]);
         }
       } else if (message.type === 'chatResponseChunk') {
-        setChatMessages(prev =>
-          prev.map(msg =>
-            msg.id === streamingMessageId
-              ? { ...msg, content: msg.content + message.data.chunk }
-              : msg
-          )
-        );
+        // Guard against malformed/empty chunks from a flaky LLM stream.
+        const chunk = typeof message.data?.chunk === 'string' ? message.data.chunk : '';
+        if (chunk) {
+          setChatMessages(prev =>
+            prev.map(msg =>
+              msg.id === streamingMessageId ? { ...msg, content: msg.content + chunk } : msg
+            )
+          );
+        }
       } else if (message.type === 'chatResponseEnd') {
         setIsStreaming(false);
         setChatMessages(prev =>
@@ -380,8 +382,9 @@ const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
         continue;
       }
 
-      // Italic *text* or _text_
-      const italicMatch = remaining.match(/^\*([^*]+)\*/) || remaining.match(/^_([^_]+)_/);
+      // Italic *text* or _text_ — require the closing delimiter to be the
+      // very next * / _ so "a * b * c" doesn't get mis-parsed.
+      const italicMatch = remaining.match(/^\*([^*\n]+)\*/) || remaining.match(/^_([^_\n]+)_/);
       if (italicMatch) {
         parts.push(
           <em key={keyIndex++} className="md-italic">
@@ -392,8 +395,20 @@ const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
         continue;
       }
 
+      // Links [text](url) — only http(s) URLs are turned into anchors.
+      const linkMatch = remaining.match(/^\[([^\]]+)\]\((https?:\/\/[^)]+)\)/);
+      if (linkMatch) {
+        parts.push(
+          <a key={keyIndex++} className="md-link" href={linkMatch[2]}>
+            {linkMatch[1]}
+          </a>
+        );
+        remaining = remaining.slice(linkMatch[0].length);
+        continue;
+      }
+
       // Regular text - find next special character or end
-      const nextSpecial = remaining.search(/[`*_]/);
+      const nextSpecial = remaining.search(/[`*_[]/);
       if (nextSpecial === -1) {
         parts.push(remaining);
         break;
@@ -410,8 +425,35 @@ const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
     return parts.length === 1 ? parts[0] : <>{parts}</>;
   };
 
-  const lines = content.split('\n');
-  return <div className="md-content">{lines.map(renderLine)}</div>;
+  // Render content, peeling out fenced ``` code blocks so multi-line code is
+  // shown verbatim instead of being mangled by the inline parser.
+  const blocks: JSX.Element[] = [];
+  const rawLines = content.split('\n');
+  let i = 0;
+  let blockKey = 0;
+  while (i < rawLines.length) {
+    const line = rawLines[i];
+    const fenceMatch = line.match(/^```(\w*)\s*$/);
+    if (fenceMatch) {
+      const codeLines: string[] = [];
+      i++;
+      while (i < rawLines.length && !/^```\s*$/.test(rawLines[i])) {
+        codeLines.push(rawLines[i]);
+        i++;
+      }
+      i++; // skip closing fence (if present)
+      blocks.push(
+        <pre key={`block-${blockKey++}`} className="md-codeblock">
+          <code>{codeLines.join('\n')}</code>
+        </pre>
+      );
+      continue;
+    }
+    blocks.push(renderLine(line, blockKey++));
+    i++;
+  }
+
+  return <div className="md-content">{blocks}</div>;
 };
 
 // Chat Message Bubble

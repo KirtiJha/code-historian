@@ -2,4 +2,4 @@
  * Chat module exports
  */
 
-export { ChatHistorianParticipant } from './participant';
+export { ChatParticipant } from './participant';

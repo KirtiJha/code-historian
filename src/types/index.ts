@@ -253,7 +253,7 @@ export const CaptureConfigSchema = z.object({
 });
 
 export const EmbeddingConfigSchema = z.object({
-  provider: z.enum(['ollama', 'openai', 'huggingface']).default('ollama'),
+  provider: z.enum(['local', 'ollama', 'openai', 'huggingface']).default('local'),
   model: z.string().default('nomic-embed-text'),
   dimensions: z.number().default(768),
   ollamaEndpoint: z.string().default('http://localhost:11434'),

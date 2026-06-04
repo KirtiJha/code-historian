@@ -296,15 +296,11 @@ export class GitService {
    */
   private async runGitCommand(command: string, args: string[] = []): Promise<string> {
     const fullCommand = `git ${command} ${args.join(' ')}`;
-    
-    try {
-      const { stdout } = await execAsync(fullCommand, {
-        cwd: this.workspaceRoot,
-        maxBuffer: 10 * 1024 * 1024, // 10MB buffer
-      });
-      return stdout;
-    } catch (error) {
-      throw error;
-    }
+
+    const { stdout } = await execAsync(fullCommand, {
+      cwd: this.workspaceRoot,
+      maxBuffer: 10 * 1024 * 1024, // 10MB buffer
+    });
+    return stdout;
   }
 }

@@ -3901,6 +3901,32 @@ body {
   height: 8px;
 }
 
+.md-link {
+  color: var(--vscode-textLink-foreground);
+  text-decoration: none;
+}
+
+.md-link:hover {
+  text-decoration: underline;
+}
+
+.md-codeblock {
+  font-family: var(--vscode-editor-font-family, 'Menlo', 'Monaco', 'Courier New', monospace);
+  font-size: 12px;
+  background: var(--vscode-textCodeBlock-background);
+  color: var(--vscode-textPreformat-foreground);
+  padding: 10px 12px;
+  border-radius: 6px;
+  overflow-x: auto;
+  margin: 8px 0;
+  white-space: pre;
+}
+
+.md-codeblock code {
+  background: none;
+  padding: 0;
+}
+
 /* Better spacing for assistant messages */
 .chat-msg--assistant .md-content .md-h2:first-child,
 .chat-msg--assistant .md-content .md-h3:first-child,

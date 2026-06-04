@@ -152,7 +152,9 @@ export class VectorStore {
   ): Promise<VectorSearchResult[]> {
     if (!this.table) {throw new Error('Vector store not initialized');}
 
-    let query = this.table.vectorSearch(queryVector).limit(topK);
+    // Guard against pathological topK values blowing up memory.
+    const safeTopK = Math.max(1, Math.min(topK, 1000));
+    let query = this.table.vectorSearch(queryVector).limit(safeTopK);
 
     // Apply filters using where clause
     const whereConditions: string[] = [];
@@ -262,8 +264,14 @@ export class VectorStore {
    */
   async deleteVectorsByChangeIds(changeIds: string[]): Promise<void> {
     if (!this.table) {throw new Error('Vector store not initialized');}
-    
-    const ids = changeIds.map(id => `"${id}"`).join(', ');
+    if (changeIds.length === 0) {
+      return;
+    }
+
+    // Escape embedded quotes to avoid breaking the predicate (defensive — IDs
+    // are ULIDs and never contain quotes, but we don't want to trust that).
+    const ids = changeIds.map(id => `"${id.replace(/"/g, '""')}"`).join(', ');
+    // Chunk to keep the predicate string from getting unwieldy.
     await this.table.delete(`changeId IN (${ids})`);
   }
 

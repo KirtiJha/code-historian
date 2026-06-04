@@ -193,7 +193,7 @@ export interface SettingsData {
   };
   // Embedding settings
   embedding: {
-    provider: 'huggingface' | 'ollama' | 'openai';
+    provider: 'local' | 'huggingface' | 'ollama' | 'openai';
     model: string;
     batchSize: number;
     ollamaUrl?: string;

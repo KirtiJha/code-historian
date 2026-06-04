@@ -42,6 +42,9 @@ export class CaptureEngine {
   private pendingChanges: Map<string, PendingChange> = new Map();
   private changeBuffer: ChangeRecord[] = [];
   private documentContents: Map<string, string> = new Map();
+  // Cap the number of cached document snapshots to bound memory in long
+  // sessions with many opened/closed files.
+  private static readonly MAX_TRACKED_DOCUMENTS = 200;
 
   private disposables: vscode.Disposable[] = [];
   private flushTimeout: NodeJS.Timeout | null = null;
@@ -157,12 +160,30 @@ export class CaptureEngine {
   }
 
   /**
+   * Track the latest known content for a document, evicting the oldest entry
+   * if we exceed the cache cap (simple FIFO since Map preserves insertion order).
+   */
+  private setDocumentContent(uri: string, content: string): void {
+    // Re-insert to move the key to the end (most-recently-used).
+    this.documentContents.delete(uri);
+    this.documentContents.set(uri, content);
+
+    while (this.documentContents.size > CaptureEngine.MAX_TRACKED_DOCUMENTS) {
+      const oldest = this.documentContents.keys().next().value;
+      if (oldest === undefined) {
+        break;
+      }
+      this.documentContents.delete(oldest);
+    }
+  }
+
+  /**
    * Capture initial state of open documents
    */
   private async captureInitialState(): Promise<void> {
     for (const document of vscode.workspace.textDocuments) {
       if (this.shouldCaptureDocument(document)) {
-        this.documentContents.set(document.uri.toString(), document.getText());
+        this.setDocumentContent(document.uri.toString(), document.getText());
       }
     }
   }
@@ -175,7 +196,7 @@ export class CaptureEngine {
     this.disposables.push(
       vscode.workspace.onDidOpenTextDocument(document => {
         if (this.shouldCaptureDocument(document)) {
-          this.documentContents.set(document.uri.toString(), document.getText());
+          this.setDocumentContent(document.uri.toString(), document.getText());
         }
       })
     );
@@ -314,11 +335,10 @@ export class CaptureEngine {
     const uri = document.uri.toString();
     const pending = this.pendingChanges.get(uri);
 
-    if (!pending) {
-      return;
-    }
-
-    const contentBefore = pending.contentBefore;
+    // A save can fire without a preceding (debounced) text-change event. Fall
+    // back to the last known content for this document so saves are never
+    // silently dropped.
+    const contentBefore = pending ? pending.contentBefore : (this.documentContents.get(uri) ?? '');
     const contentAfter = document.getText();
 
     // Skip if no actual changes
@@ -339,7 +359,7 @@ export class CaptureEngine {
       if (diffResult.diff.length > PERFORMANCE.MAX_DIFF_SIZE_BYTES) {
         logger.warn(`Diff too large for ${relativePath}, skipping`);
         this.pendingChanges.delete(uri);
-        this.documentContents.set(uri, contentAfter);
+        this.setDocumentContent(uri, contentAfter);
         return;
       }
 
@@ -377,7 +397,7 @@ export class CaptureEngine {
       this.changeBuffer.push(change);
 
       // Update document content
-      this.documentContents.set(uri, contentAfter);
+      this.setDocumentContent(uri, contentAfter);
       this.pendingChanges.delete(uri);
 
       // Emit event
