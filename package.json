@@ -499,7 +499,7 @@
   "scripts": {
     "vscode:prepublish": "npm run build",
     "build": "npm run build:extension && npm run build:webview && npm run build:css",
-    "build:extension": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --external:@anthropic-ai/sdk --external:@google/generative-ai --external:vectordb --external:@lancedb/lancedb --external:apache-arrow --format=cjs --platform=node --target=node18 --sourcemap",
+    "build:extension": "esbuild ./src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --external:@anthropic-ai/sdk --external:@google/generative-ai --external:@lancedb/lancedb --external:apache-arrow --format=cjs --platform=node --target=node18 --sourcemap",
     "build:webview": "esbuild ./src/webview/ui/App.tsx --bundle --outfile=dist/webview.js --format=iife --platform=browser --target=es2020 --loader:.css=empty --define:process.env.NODE_ENV=\\\"production\\\" --jsx=automatic",
     "build:css": "cp ./src/webview/ui/styles.css ./dist/webview.css",
     "watch": "npm run build:css && concurrently \"npm run watch:extension\" \"npm run watch:webview\" \"npm run watch:css\"",
@@ -513,6 +513,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "package": "vsce package",
+    "package:target": "node scripts/package-target.mjs",
     "publish": "vsce publish",
     "clean": "rm -rf dist node_modules"
   },
@@ -527,27 +528,28 @@
     "@typescript-eslint/eslint-plugin": "^8.17.0",
     "@typescript-eslint/parser": "^8.17.0",
     "@vscode/codicons": "^0.0.36",
+    "@vscode/vsce": "^3.2.1",
     "chokidar-cli": "^3.0.0",
     "concurrently": "^9.1.0",
+    "diff": "^7.0.0",
     "esbuild": "^0.24.0",
     "eslint": "^9.16.0",
+    "minimatch": "^10.0.1",
+    "openai": "^4.73.0",
     "prettier": "^3.4.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "sql.js": "^1.11.0",
     "typescript": "^5.7.2",
     "typescript-eslint": "^8.60.1",
-    "vitest": "^2.1.8"
+    "ulid": "^2.3.0",
+    "vitest": "^2.1.8",
+    "zod": "^3.23.8"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.32.1",
     "@google/generative-ai": "^0.21.0",
     "@lancedb/lancedb": "^0.13.0",
-    "apache-arrow": "^17.0.0",
-    "diff": "^7.0.0",
-    "minimatch": "^10.0.1",
-    "openai": "^4.73.0",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "sql.js": "^1.11.0",
-    "ulid": "^2.3.0",
-    "zod": "^3.23.8"
+    "apache-arrow": "^17.0.0"
   }
 }

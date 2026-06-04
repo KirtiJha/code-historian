@@ -24,6 +24,20 @@ format is based on [Keep a Changelog](https://keepachangelog.com/).
   symbol/file lookup) running against sql.js in Node.
 
 ### Fixed
+- **Broken packaged extension (`.vsix`).** The bundle externalizes native
+  modules (`@lancedb/lancedb`, `apache-arrow`) that can't be inlined, but
+  `.vscodeignore` blanket-excluded `node_modules`, so a packaged `.vsix` shipped
+  **zero** dependency files — the vector store binary was missing and the
+  extension would fail on install (it only worked when run from source). Now:
+  - `dependencies` contains only the externalized (must-ship) packages;
+    everything that esbuild bundles is a `devDependency`, so vsce ships exactly
+    the runtime closure (verified: the native binary is now in the `.vsix`).
+  - Platform-specific packaging (`npm run package:target`, plus a `Release`
+    GitHub Actions workflow building one `.vsix` per OS/arch) keeps size sane —
+    each binary is ~74 MB, so a single all-platforms package would be ~370 MB.
+  - CI now fails if the native vector-store binary ever falls out of the package
+    again.
+  - Removed a stale `--external:vectordb` flag (package no longer used).
 - **Duplicate embeddings.** Changes were embedded before their rows were
   inserted, leaving `embedding_id` NULL and causing re-embedding (a duplicate
   vector) on every restart. Embedding now happens after the flush.

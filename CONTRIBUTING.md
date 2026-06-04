@@ -15,6 +15,31 @@ npm run watch      # rebuild on change
 
 Press **F5** in VS Code to launch the extension in an Extension Development Host.
 
+## Packaging (.vsix)
+
+The extension is **bundled** with esbuild, so most dependencies are inlined into
+`dist/extension.js` and live in `devDependencies`. The exceptions are native
+modules that can't be bundled (`@lancedb/lancedb`, `apache-arrow`, and the
+optional neural-embedding runtime). The rule:
+
+> A package belongs in `dependencies` **iff** it's in the esbuild `--external`
+> list. Everything else is `devDependencies`.
+
+`vsce` ships only `dependencies` from `node_modules`, so this keeps the `.vsix`
+to exactly the runtime closure. **Do not** blanket-ignore `node_modules` in
+`.vscodeignore` — that drops the native binaries and the packaged extension
+breaks on install (CI guards against this).
+
+Because the native binaries are per-platform (~74 MB each), build **one `.vsix`
+per target** rather than a universal one:
+
+```bash
+npm run package:target            # host platform
+node scripts/package-target.mjs darwin-arm64   # a specific target
+```
+
+The `Release` GitHub Actions workflow does this for all targets on a tag push.
+
 ## Quality gates
 
 Every change must pass the same checks CI runs:
