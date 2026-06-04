@@ -366,6 +366,12 @@ export class CaptureEngine {
       // Get git info
       const gitInfo = await this.gitService.getGitInfo();
 
+      // Extract the symbols touched by this change (via the language server).
+      const { symbols, activeFunction, activeClass } = await this.getChangedSymbols(
+        document,
+        diffResult.hunks
+      );
+
       // Create change record
       const change: ChangeRecord = {
         id: generateId(),
@@ -384,12 +390,14 @@ export class CaptureEngine {
         contentBefore: undefined, // Don't store full content by default
         contentAfter: undefined,
         contextLines: this.extractContextLines(contentAfter, diffResult),
-        symbols: [], // Will be populated by AST parser
+        symbols,
         imports: [],
+        activeFunction,
+        activeClass,
         gitBranch: gitInfo.branch,
         gitCommit: gitInfo.commit,
         gitAuthor: gitInfo.author,
-        searchableText: createSearchableText(relativePath, diffResult.diff, []),
+        searchableText: createSearchableText(relativePath, diffResult.diff, symbols),
         metadata: this.createMetadata(isAutoSave),
       };
 
@@ -507,6 +515,106 @@ export class CaptureEngine {
   }
 
   /**
+   * Extract the code symbols (functions, classes, methods, …) that the change
+   * touched, using VS Code's document symbol provider (the language server that
+   * is already running for the file). Falls back to an empty list if no
+   * provider is available or it errors.
+   */
+  private async getChangedSymbols(
+    document: vscode.TextDocument,
+    hunks: Array<{ newStart: number; newLines: number }>
+  ): Promise<{ symbols: string[]; activeFunction?: string; activeClass?: string }> {
+    try {
+      const docSymbols = await vscode.commands.executeCommand<
+        Array<vscode.DocumentSymbol | vscode.SymbolInformation>
+      >('vscode.executeDocumentSymbolProvider', document.uri);
+
+      if (!docSymbols || docSymbols.length === 0) {
+        return { symbols: [] };
+      }
+
+      // Changed line ranges (0-based, half-open) from the diff hunks.
+      const changedRanges = hunks.map(h => ({
+        start: Math.max(0, h.newStart - 1),
+        end: h.newStart - 1 + Math.max(h.newLines, 1),
+      }));
+      const overlaps = (range: vscode.Range): boolean =>
+        changedRanges.some(r => range.start.line < r.end && range.end.line >= r.start);
+
+      // Symbol kinds worth recording (skip noisy ones like Variable/Constant).
+      const keepKinds = new Set<vscode.SymbolKind>([
+        vscode.SymbolKind.Function,
+        vscode.SymbolKind.Method,
+        vscode.SymbolKind.Constructor,
+        vscode.SymbolKind.Class,
+        vscode.SymbolKind.Interface,
+        vscode.SymbolKind.Enum,
+        vscode.SymbolKind.Struct,
+        vscode.SymbolKind.Property,
+        vscode.SymbolKind.Field,
+        vscode.SymbolKind.Namespace,
+      ]);
+
+      const names = new Set<string>();
+      let activeFunction: string | undefined;
+      let activeClass: string | undefined;
+      // Track the smallest enclosing function/class by line span.
+      let bestFnSpan = Infinity;
+      let bestClassSpan = Infinity;
+
+      const visit = (
+        sym: vscode.DocumentSymbol | vscode.SymbolInformation,
+        parent?: string
+      ): void => {
+        // DocumentSymbol has `range` + `children`; SymbolInformation has `location`.
+        const range =
+          'range' in sym ? sym.range : (sym as vscode.SymbolInformation).location.range;
+        const children = 'children' in sym ? sym.children : undefined;
+
+        if (overlaps(range)) {
+          if (keepKinds.has(sym.kind)) {
+            names.add(sym.name);
+          }
+          const span = range.end.line - range.start.line;
+          if (
+            (sym.kind === vscode.SymbolKind.Function ||
+              sym.kind === vscode.SymbolKind.Method ||
+              sym.kind === vscode.SymbolKind.Constructor) &&
+            span < bestFnSpan
+          ) {
+            bestFnSpan = span;
+            activeFunction = sym.name;
+          }
+          if (
+            (sym.kind === vscode.SymbolKind.Class ||
+              sym.kind === vscode.SymbolKind.Interface ||
+              sym.kind === vscode.SymbolKind.Struct) &&
+            span < bestClassSpan
+          ) {
+            bestClassSpan = span;
+            activeClass = sym.name;
+          }
+        }
+
+        if (children) {
+          for (const child of children) {
+            visit(child, sym.name);
+          }
+        }
+      };
+
+      for (const sym of docSymbols) {
+        visit(sym);
+      }
+
+      return { symbols: [...names].slice(0, 25), activeFunction, activeClass };
+    } catch (error) {
+      logger.debug(`Symbol extraction failed for ${document.uri.fsPath}: ${String(error)}`);
+      return { symbols: [] };
+    }
+  }
+
+  /**
    * Create change metadata
    */
   private createMetadata(isAutoSave: boolean): ChangeMetadata {
@@ -548,6 +656,10 @@ export class CaptureEngine {
           this.currentSession.filesModified
         );
       }
+
+      // Emit only after the rows are durably inserted, so downstream consumers
+      // (embedding generation) can safely link by change id.
+      eventEmitter.emit(EVENTS.CHANGES_FLUSHED, changes);
 
       logger.debug(`Flushed ${changes.length} changes to database`);
     } catch (error) {

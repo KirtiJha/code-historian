@@ -28,6 +28,8 @@ export type WebviewToExtensionMessage =
   | { type: 'search'; data: SearchRequest }
   | { type: 'restore'; data: RestoreRequest }
   | { type: 'previewRestore'; data: { changeId: string } }
+  | { type: 'compareWithCurrent'; data: { changeId: string } }
+  | { type: 'openDiff'; data: { changeId: string } }
   | { type: 'getSettings' }
   | { type: 'updateSettings'; data: Partial<SettingsData> }
   | { type: 'exportHistory'; data: ExportRequest }

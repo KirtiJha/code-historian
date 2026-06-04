@@ -48,9 +48,16 @@
 
 ### ⏪ **Code Restoration**
 - Restore any previous version of your code with one click
-- Preview changes before restoring
+- **One-click Undo** after a restore
+- Preview changes, or open them in VS Code's native diff editor
+  (*Compare with current* / *Open diff*)
 - Automatic backup creation before restoration
 - Works seamlessly with your existing git workflow
+
+### 🔎 **Inline History (CodeLens)**
+- *"N changes in history"* above a file and *"k versions"* above each
+  function/class — click to jump straight to that file's or symbol's history
+- Toggle with `codeHistorian.ui.showInlineHistory`
 
 ### 📊 **Visual Timeline**
 - Beautiful, modern timeline view of all changes

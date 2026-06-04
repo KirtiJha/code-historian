@@ -220,6 +220,7 @@ export interface RestoreResult {
   filePath: string;
   linesRestored: number;
   backupCreated: boolean;
+  backupId?: string; // ID of the backup created, for undo
   branchCreated?: string;
   error?: string;
 }

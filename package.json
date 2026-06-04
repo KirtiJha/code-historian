@@ -400,7 +400,12 @@
         "codeHistorian.ui.showInlineHistory": {
           "type": "boolean",
           "default": true,
-          "description": "Show inline history decorations in editor"
+          "description": "Show inline history CodeLens above files and functions"
+        },
+        "codeHistorian.debug": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable verbose DEBUG logging in the Code Historian output channel"
         }
       }
     },

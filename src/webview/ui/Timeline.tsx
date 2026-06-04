@@ -269,6 +269,14 @@ export const Timeline: React.FC<TimelineProps> = ({
     });
   }, []);
 
+  const handleCompare = useCallback((changeId: string) => {
+    vscode.postMessage({ type: 'compareWithCurrent', data: { changeId } });
+  }, []);
+
+  const handleOpenDiff = useCallback((changeId: string) => {
+    vscode.postMessage({ type: 'openDiff', data: { changeId } });
+  }, []);
+
   if (!data && loading) {
     return (
       <div className="timeline-loading">
@@ -704,6 +712,8 @@ export const Timeline: React.FC<TimelineProps> = ({
               onClose={handleCloseDetails}
               onOpenFile={handleOpenFile}
               onRestore={handleRestore}
+              onCompare={handleCompare}
+              onOpenDiff={handleOpenDiff}
               onToggleBookmark={onToggleBookmark}
               onSymbolClick={onSymbolClick}
             />
@@ -1119,6 +1129,8 @@ interface ChangeDetailPanelProps {
   onClose: () => void;
   onOpenFile: (filePath: string) => void;
   onRestore: (changeId: string, filePath: string) => void;
+  onCompare?: (changeId: string) => void;
+  onOpenDiff?: (changeId: string) => void;
   onToggleBookmark?: (changeId: string) => void;
   onSymbolClick?: (symbol: string) => void;
 }
@@ -1131,6 +1143,8 @@ const ChangeDetailPanel: React.FC<ChangeDetailPanelProps> = ({
   onClose,
   onOpenFile,
   onRestore,
+  onCompare,
+  onOpenDiff,
   onToggleBookmark,
   onSymbolClick,
 }) => {
@@ -1177,6 +1191,18 @@ const ChangeDetailPanel: React.FC<ChangeDetailPanelProps> = ({
           <i className="codicon codicon-history" />
           Restore
         </Button>
+        {onCompare && (
+          <Button variant="secondary" size="sm" onClick={() => onCompare(change.id)}>
+            <i className="codicon codicon-git-compare" />
+            Compare with current
+          </Button>
+        )}
+        {onOpenDiff && (
+          <Button variant="secondary" size="sm" onClick={() => onOpenDiff(change.id)}>
+            <i className="codicon codicon-diff" />
+            Open diff
+          </Button>
+        )}
         {onToggleBookmark && (
           <Button
             variant={isBookmarked ? 'primary' : 'secondary'}
